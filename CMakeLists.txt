@@ -720,5 +720,62 @@ if(AFFINE_BUILD_CH32V203)
     target_link_libraries(bootloader_ch32v203 PRIVATE gcc)
     add_custom_command(TARGET bootloader_ch32v203 POST_BUILD
         COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:bootloader_ch32v203>
-            ${CMAKE_BINARY_DIR}/bootloader_ch32v203.bin)
+            ${CMAKE_BINARY_DIR}/bootloader_ch32v203.bin
+        BYPRODUCTS ${CMAKE_BINARY_DIR}/bootloader_ch32v203.bin)
+endif()
+
+if(AFFINE_BUILD_CH32V203)
+    set(CH32_UPDATER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/targets/ch32v203_blupdater")
+    set(CH32_UPDATER_NAME "ch32v203_bl_updater_${AFFINE_BOOT_CH32_USB}")
+    set(CH32_UPDATER_IMAGE_DIR "${CMAKE_CURRENT_BINARY_DIR}/ch32-updater-image")
+    set(AFFINE_CH32_UPDATER_CURRENT_BIN "" CACHE FILEPATH "Optional strict deployed-image BIN (paired with CURRENT_ELF)")
+    set(AFFINE_CH32_UPDATER_CURRENT_ELF "" CACHE FILEPATH "Optional strict reference ELF proving identity and variant")
+    if(AFFINE_CH32_UPDATER_CURRENT_BIN OR AFFINE_CH32_UPDATER_CURRENT_ELF)
+        if(NOT AFFINE_CH32_UPDATER_CURRENT_BIN OR NOT AFFINE_CH32_UPDATER_CURRENT_ELF)
+            message(FATAL_ERROR "Supply both AFFINE_CH32_UPDATER_CURRENT_BIN and _CURRENT_ELF")
+        endif()
+        set(_ch32_current_args --current-bin "${AFFINE_CH32_UPDATER_CURRENT_BIN}" --current-elf "${AFFINE_CH32_UPDATER_CURRENT_ELF}")
+        set(_ch32_current_depends "${AFFINE_CH32_UPDATER_CURRENT_BIN}" "${AFFINE_CH32_UPDATER_CURRENT_ELF}")
+    else()
+        set(_ch32_current_args)
+        set(_ch32_current_depends)
+    endif()
+    add_custom_command(
+        OUTPUT "${CH32_UPDATER_IMAGE_DIR}/updater_image.c" "${CH32_UPDATER_IMAGE_DIR}/updater_image.h"
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_updater_image.py"
+            --bin "${CMAKE_BINARY_DIR}/bootloader_ch32v203.bin" --elf $<TARGET_FILE:bootloader_ch32v203>
+            --variant "${AFFINE_BOOT_CH32_USB}" --out "${CH32_UPDATER_IMAGE_DIR}" ${_ch32_current_args}
+        DEPENDS bootloader_ch32v203 "${CMAKE_BINARY_DIR}/bootloader_ch32v203.bin"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_updater_image.py" ${_ch32_current_depends})
+    # Unmodified SDK D6 startup: app main is U-mode, SW_Handler performs the update in M-mode.
+    set(CH32_UPDATER_STARTUP "${CMAKE_CURRENT_BINARY_DIR}/ch32-updater-startup.S")
+    configure_file("${CH32_SRC}/Startup/startup_ch32v20x_D6.S" "${CH32_UPDATER_STARTUP}" COPYONLY)
+    add_executable(${CH32_UPDATER_NAME} EXCLUDE_FROM_ALL
+        "${CH32_UPDATER_DIR}/main.c" "${CH32_UPDATER_IMAGE_DIR}/updater_image.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/targets/common/boot_updater.c"
+        src/boot_protocol.c src/boot_crypto.c "${CH32_TARGET_DIR}/runtime.c"
+        "${CH32_UPDATER_STARTUP}"
+        "${CH32_SRC}/Peripheral/src/ch32v20x_flash.c" "${CH32_SRC}/Peripheral/src/ch32v20x_rcc.c")
+    # Standard GCC software interrupt frames require the bootloader's non-nesting ABI.
+    file(READ "${CH32_UPDATER_STARTUP}" _ch32_app_startup)
+    string(REPLACE "li t0, 0x3" "li t0, 0x0" _ch32_app_startup "${_ch32_app_startup}")
+    file(WRITE "${CH32_UPDATER_STARTUP}" "${_ch32_app_startup}")
+    target_include_directories(${CH32_UPDATER_NAME} PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CH32_UPDATER_IMAGE_DIR}" "${CH32_TARGET_DIR}")
+    target_include_directories(${CH32_UPDATER_NAME} SYSTEM PRIVATE "${CH32_SRC}/Peripheral/inc" "${CH32_SRC}/Core")
+    target_compile_definitions(${CH32_UPDATER_NAME} PRIVATE CH32V20x_D6 HSE_VALUE=${AFFINE_CH32_HSE_HZ}
+        AFFINE_CH32_USBFS=${_ch32_usbfs})
+    set_property(TARGET ${CH32_UPDATER_NAME} PROPERTY C_EXTENSIONS ON)
+    target_compile_options(${CH32_UPDATER_NAME} PRIVATE
+        -march=rv32imac_zicsr_zifencei -mabi=ilp32 -msmall-data-limit=0 -Os
+        -ffreestanding -fno-builtin -ffunction-sections -fdata-sections
+        -fno-unwind-tables -fno-asynchronous-unwind-tables -Wall -Wextra)
+    target_link_options(${CH32_UPDATER_NAME} PRIVATE
+        -march=rv32imc -mabi=ilp32 -nostdlib -T${CH32_UPDATER_DIR}/CH32V203C8_UPDATER.ld
+        -Wl,--gc-sections -Wl,-Map=${CMAKE_BINARY_DIR}/${CH32_UPDATER_NAME}.map)
+    target_link_libraries(${CH32_UPDATER_NAME} PRIVATE gcc)
+    add_custom_command(TARGET ${CH32_UPDATER_NAME} POST_BUILD
+        COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:${CH32_UPDATER_NAME}>
+            "${CMAKE_BINARY_DIR}/${CH32_UPDATER_NAME}.bin")
 endif()
