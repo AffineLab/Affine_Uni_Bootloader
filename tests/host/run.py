@@ -321,6 +321,17 @@ def main() -> int:
         guard_ok = False
     check("CH32 startup requires mstatus=0x1888 before mret (host fixtures)", guard_ok)
 
+    updater_test = out / ("boot_updater_test.exe" if os.name == "nt" else "boot_updater_test")
+    must([args.cc, "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", f"-I{REPO}", f"-I{REPO / 'include'}",
+          HERE / "boot_updater_test.c", REPO / "targets/common/boot_updater.c",
+          REPO / "src/boot_protocol.c", REPO / "src/boot_crypto.c", "-o", updater_test])
+    r = run([updater_test])
+    (logs / "boot_updater_test.log").write_text(r.stdout + r.stderr)
+    check("Shared boot updater (default/strict, D6 classifier, E339, 102 interruptions, reset/halt)",
+          r.returncode == 0 and "ALL PASS" in r.stdout)
+    runpy.run_path(str(HERE / "updater_generator_test.py"))["run"](REPO, out / "updater-generator")
+    check("Updater capsule generator (default/strict, D6 classifier, ELF/BIN and IDs)", True)
+
     r = run([bins["core_test"], fx], timeout=600)
     (logs / "core_test.log").write_text(r.stdout + r.stderr)
     for line in r.stdout.splitlines():
