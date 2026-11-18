@@ -78,6 +78,8 @@ jobs:
             build-ci/stm32g431/bootloader_stm32g431.bin
             build-ci/stm32f072/bootloader_stm32f072.bin
             build-ci/stm32h503/bootloader_stm32h503.bin
+            build-ci/ch32v203-usbd/ch32v203_bl_updater_usbd.bin
+            build-ci/ch32v203-usbfs/ch32v203_bl_updater_usbfs.bin
             build-ci/ch32v203-usbd/bootloader_ch32v203.bin
             build-ci/ch32v203-usbfs/bootloader_ch32v203.bin
             build-ci/at32f405-otgfs1/bootloader_at32f405.bin
@@ -104,6 +106,10 @@ jobs:
             build-ci/stm32f072/bootloader_stm32f072.map
             build-ci/stm32h503/bootloader_stm32h503.elf
             build-ci/stm32h503/bootloader_stm32h503.map
+            build-ci/ch32v203-usbd/ch32v203_bl_updater_usbd.elf
+            build-ci/ch32v203-usbd/ch32v203_bl_updater_usbd.map
+            build-ci/ch32v203-usbfs/ch32v203_bl_updater_usbfs.elf
+            build-ci/ch32v203-usbfs/ch32v203_bl_updater_usbfs.map
             build-ci/ch32v203-usbd/bootloader_ch32v203.elf
             build-ci/ch32v203-usbd/bootloader_ch32v203.map
             build-ci/ch32v203-usbfs/bootloader_ch32v203.elf

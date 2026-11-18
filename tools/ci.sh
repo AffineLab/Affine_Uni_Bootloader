@@ -177,6 +177,9 @@ for usb in usbd usbfs; do
     ninja -C "${BUILD_ROOT}/ch32v203-${usb}" bootloader_ch32v203
     check_size "CH32V203-${usb}" "${BUILD_ROOT}/ch32v203-${usb}/bootloader_ch32v203.bin" 24576 22528
     python3 tools/check_ch32.py "${BUILD_ROOT}/ch32v203-${usb}"
+    ninja -C "${BUILD_ROOT}/ch32v203-${usb}" "ch32v203_bl_updater_${usb}"
+    check_size "CH32V203-updater-${usb}" "${BUILD_ROOT}/ch32v203-${usb}/ch32v203_bl_updater_${usb}.bin" 32768 31744
+    python3 tools/check_ch32_updater.py "${BUILD_ROOT}/ch32v203-${usb}" "${usb}"
 done
 
 # 28 KiB: the last sector of the 32 KiB boot region holds the E10 UF2 block.
