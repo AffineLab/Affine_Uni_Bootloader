@@ -58,6 +58,7 @@ Use `usbfs` in a second directory for the other peripheral. It needs xPack riscv
 - Applications keep SRAM `0x20004F00`-`0x20004FFF` free; writing `0x424F4F54` at `0x20004F00` and resetting is a one-shot request to stay in the bootloader.
 - Erased flash reads `0xE339`, not `0xFF`.
 - USBD is tested on a WeAct CH32V203C8T6 board; USBFS is untested.
+- `ch32v203_bl_updater_usbd` / `_usbfs` (same build directory, built explicitly) is an application that replaces the bootloader in the field, flashed through the existing bootloader; it needs no BOOT0 press. It refuses a mismatched target, board, layout or USB variant before erasing and returns to the bootloader.
 
 RP2350 is a standalone secure Arm project: `cmake -S targets/rp2350 -B build-rp2350 -G Ninja -DCMAKE_BUILD_TYPE=MinSizeRel -DPICO_SDK_PATH=<sdk> `-Dpicotool_DIR=<installed-package>`, then `cmake --build build-rp2350`; add `-DAFFINE_RP2350_BOARD=rp2354` for RP2354. It includes an offset test app by default (`AFFINE_RP2350_BUILD_TEST_APP=OFF` disables it). See [RP2350 port notes](targets/rp2350/PORTING.md) for the pinned tools, app contract, watchdog request, E10 UF2 block and board results. This target is not yet in `tools/release.sh`.
 

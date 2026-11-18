@@ -248,6 +248,52 @@ load addresses, vector/entry placement, RAM/stack/request separation and absence
 of linked option/protection functions. Linker assertions also enforce the
 24 KiB image and 4 KiB stack reservation.
 
+## Bootloader updater
+
+`ch32v203_bl_updater_${AFFINE_BOOT_CH32_USB}` (`targets/ch32v203_blupdater`,
+engine in `targets/common/boot_updater.c`) is an ordinary application. It is
+flashed into the app slot through the existing bootloader, carries the new
+bootloader as a capsule in its own flash, and rewrites `0x08000000`-`0x08005FFF`.
+It is `EXCLUDE_FROM_ALL`; CI builds both variants, checks them against the
+32 KiB slot (29,116 bytes each) and inspects them with
+`tools/check_ch32_updater.py <build-dir> <usbd|usbfs>`.
+
+- **Capsule:** `tools/embed_updater_image.py` takes the bootloader BIN and ELF
+  of the same build. It records target/board/layout IDs and the USB variant read
+  from the ELF, pads the image to the full 24 KiB and stores its CRC32 and
+  SHA-256. CRC/SHA prove integrity, not authenticity: the updater app itself is
+  subject to the bootloader's normal update policy (signature when required).
+- **Checks before any erase:** valid capsule CRC/SHA; CRC-valid metadata whose
+  IDs match and which describes the running updater; and a current vector table
+  that classifies as the same USB variant (exactly one of the USBD/USBFS IRQ
+  slots holds a real handler). No bootloader change was needed to expose this.
+  Optional strict mode (`AFFINE_CH32_UPDATER_CURRENT_BIN` and `_ELF`, both)
+  also requires an exact fingerprint of the old image.
+- **Write order:** there is no boot guard. The first 4 KiB is erased first, the
+  body is erased, programmed (256-byte fast pages through a RAM buffer) and
+  verified, then the first unit is written last and the whole region is
+  checked against the capsule. A region that already matches is not rewritten.
+- **Privilege and execution:** the unmodified SDK D6 startup leaves `main` in
+  User mode, so `main` pends the software interrupt and the update runs in its
+  Machine-mode handler with interrupts off. The busy loop and the SDK flash
+  functions it calls run from SRAM.
+
+| Outcome | Board ends up |
+| --- | --- |
+| Updated, or already current | Boot request at `0x20004F00` plus reset: the (new) bootloader stays up with USB |
+| Refused before erase (CRC, IDs, metadata, variant, strict fingerprint) | Boot region untouched; request plus reset into the old bootloader |
+| Old boot region cannot be classified | No writes; halts with interrupts off |
+| Any failure after the first erase | Halts with interrupts off, watchdog fed; recover with BOOT0 + ROM ISP |
+
+USB presence alone does not tell a refusal from an already-current result; the
+result code (`g_updater_result`) is not reported. Leaving the updater in the
+slot is harmless: each boot re-runs it, finds the region current and returns to
+the bootloader. Flash the real application afterwards.
+
+Power loss after the first erase and before the final verify leaves no bootable
+bootloader. There is no software entry to the WCH ROM ISP, so recovery is BOOT0
+held at reset plus wchisp.
+
 ## Board results
 
 WeAct CH32V203C8T6 board (8 MHz HSE, USB-C on PA11/PA12), Windows 11 host,
@@ -267,6 +313,21 @@ erases the chip. No other option bytes were changed.
 | Rejections | Wrong target/board/layout: BAD_TARGET; oversized image: IMAGE_TOO_LARGE; odd length: ALIGNMENT |
 | Interrupted update | BEGIN plus two DATA frames, then reboot: stays in the bootloader with IMAGE_CRC |
 | Security, test-key build | 14/14: signed (key id 2) accepted; foreign key, unknown key id, another image's manifest, encryption without signature and wrong AES key refused; encrypted + anti-rollback version 5 accepted and runs; version 3 refused, also after `clear-metadata`; version 6 accepted. With the default policy an unsigned update is still accepted below the floor |
+
+Bootloader updater, 2026-11-18, same board, USBD default-key bootloader
+installed, no BOOT0 press. The updater BINs are byte-identical to the CI
+builds.
+
+| Check | Result |
+| --- | --- |
+| Same-version updater | Back in the bootloader with USB about 2 s after the jump, status READY |
+| Updater carrying a test-key build | Before: a test-key signed app was refused with SIGNATURE. After: the bootloader re-enumerated about 2 s after the jump and the same app was accepted (`security_valid=1`) |
+| Same-version updater again | Default-key bootloader restored; the test-key signed app is refused again |
+| USBFS updater on this USBD board | Refused without erasing; the USBD bootloader came back with USB |
+
+Not tested for the updater: power loss during the rewrite (it needs BOOT0 +
+ROM ISP recovery), strict mode on the board, and the USBFS updater on USBFS
+wiring.
 
 The wchisp `flash` command erases only the sectors it writes, so the app and
 metadata survive a bootloader reinstall; `wchisp erase` clears the whole chip.
