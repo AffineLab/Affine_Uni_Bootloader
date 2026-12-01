@@ -5,6 +5,10 @@
 #define BOOT_TARGET_ID_CH32V203 0x43323033UL /* C203 */
 #define BOOT_BOARD_ID_C203_REF 0x43323052UL /* C20R */
 #define BOOT_LAYOUT_ID_C203_A 0x43323041UL /* C20A */
+/* Proposed CH32V203F8U6 (Monica V2) layout and boards; confirm before release. */
+#define BOOT_LAYOUT_ID_C203_F8 0x43323046UL /* C20F */
+#define BOOT_BOARD_ID_MONICA_LITE_V2 0x4D4C5632UL /* MLV2 */
+#define BOOT_BOARD_ID_MONICA_STD_V2 0x4D535632UL /* MSV2 */
 
 /* Proposed RP2350 target, Pico 2 / RP2354 board and 2 MiB layout identities. */
 #define BOOT_TARGET_ID_RP2350 0x52323335UL /* R235 */

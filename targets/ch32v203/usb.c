@@ -34,12 +34,16 @@ void boot_ch32_usb_rx(const uint8_t *data, uint16_t len)
 
 void boot_ch32_usb_init(void)
 {
+#if !defined(AFFINE_CH32_KEEP_SWD)
     boot_ch32_hw_init();
+#endif
 }
 
 void boot_ch32_usb_deinit(void)
 {
+#if !defined(AFFINE_CH32_KEEP_SWD)
     boot_ch32_hw_deinit();
+#endif /* SWD bring-up build: USB never started, its pads stay with SWD */
 }
 
 static void send_next(void)

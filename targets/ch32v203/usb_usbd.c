@@ -5,6 +5,10 @@
 #include "usb_pwr.h"
 #include "usb_istr.h"
 #include "hw_config.h"
+#if defined(AFFINE_CH32_F8)
+#include "sof_trim.h"
+#include "system_f8.h"
+#endif
 
 struct boot_ch32_line_state Uart =
 {
@@ -16,10 +20,41 @@ struct boot_ch32_line_state Uart =
 uint8_t USBD_Endp3_Busy;
 void USB_LP_CAN1_RX0_IRQHandler(void)__attribute__((interrupt("machine")));
 
+#if defined(AFFINE_CH32_F8)
+/* HCLK cycle count at interrupt entry: the SOF time stamp for sof_trim.c. */
+static volatile uint32_t sof_stamp;
+#endif
+
 void USB_LP_CAN1_RX0_IRQHandler(void)
 {
+#if defined(AFFINE_CH32_F8)
+    /* First, for the least jitter. Low word of the 64-bit SysTick counter. */
+    sof_stamp = *(volatile uint32_t *)&SysTick->CNT;
+#endif
     USB_Istr();
 }
+
+#if defined(AFFINE_CH32_F8)
+/*
+ * usb_istr.c calls these once prepare_sdk.py has defined SOF_CALLBACK,
+ * RESET_CALLBACK and SUSP_CALLBACK for this board. CNTR.SOFM is already in the
+ * SDK's IMR_MSK, so the SOF interrupt runs from the first bus reset on.
+ */
+void SOF_Callback(void)
+{
+    boot_ch32_sof_trim_isr_sof(sof_stamp, (uint16_t)(_GetFNR() & FNR_FN));
+}
+
+void RESET_Callback(void)
+{
+    boot_ch32_sof_trim_isr_restart();
+}
+
+void SUSP_Callback(void)
+{
+    boot_ch32_sof_trim_isr_restart();
+}
+#endif
 
 void EP1_IN_Callback(void)
 {
@@ -97,6 +132,11 @@ void boot_ch32_hw_init(void)
      * or a soft reset with USB active, bring-up otherwise hung on a C8T6 board.
      * The interrupt is enabled only once the SDK init has cleared the state.
      */
+#if defined(AFFINE_CH32_F8)
+    /* D+/D- share their pads with SWDIO/SWCLK: SWD goes before USB starts. */
+    boot_ch32_f8_swd_off();
+    boot_ch32_usb_serial_init();
+#endif
     NVIC_DisableIRQ(USB_LP_CAN1_RX0_IRQn);
     EXTEN->EXTEN_CTR &= ~EXTEN_USBD_PU_EN;
     RCC_APB1PeriphResetCmd(RCC_APB1Periph_USB, ENABLE);

@@ -75,7 +75,7 @@ target_include_directories(bootloader_stub
 
 target_link_libraries(bootloader_stub PRIVATE boot_core)
 
-option(AFFINE_BUILD_CH32V203 "Build CH32V203 C8 RISC-V bootloader" OFF)
+option(AFFINE_BUILD_CH32V203 "Build CH32V203 RISC-V bootloader (board: AFFINE_CH32_BOARD)" OFF)
 option(AFFINE_BUILD_AT32F405 "Build AT32F405 xC bootloader target" OFF)
 set(AFFINE_BOOT_AT32_USB "otgfs1" CACHE STRING "AT32F405 USB port: otgfs1 or otghs")
 set_property(CACHE AFFINE_BOOT_AT32_USB PROPERTY STRINGS otgfs1 otghs)
@@ -672,21 +672,49 @@ if(AFFINE_BUILD_CH32V203)
     if(NOT AFFINE_BOOT_CH32_USB MATCHES "^(usbd|usbfs)$")
         message(FATAL_ERROR "AFFINE_BOOT_CH32_USB must be usbd or usbfs")
     endif()
-    set(AFFINE_CH32_HSE_HZ "8000000" CACHE STRING "CH32 HSE crystal frequency (Hz)")
-    if(NOT AFFINE_CH32_HSE_HZ MATCHES "^[1-9][0-9]*$" OR AFFINE_CH32_HSE_HZ LESS 3000000 OR AFFINE_CH32_HSE_HZ GREATER 24000000)
-        message(FATAL_ERROR "AFFINE_CH32_HSE_HZ must be an integer between 3000000 and 24000000")
+    # weact_c8: CH32V203C8T6 with an HSE crystal. monica_lite_v2 / monica_std_v2:
+    # CH32V203F8U6 (QFN20), HSI with SOF trimming, USBD only, 0x52B2, Monica layout.
+    set(AFFINE_CH32_BOARD "weact_c8" CACHE STRING "CH32V203 board: weact_c8, monica_lite_v2 or monica_std_v2")
+    set_property(CACHE AFFINE_CH32_BOARD PROPERTY STRINGS weact_c8 monica_lite_v2 monica_std_v2)
+    option(AFFINE_CH32_KEEP_SWD "Monica V2 bring-up: keep SWD on the USB pads; USB is never started" OFF)
+    if(AFFINE_CH32_BOARD STREQUAL "weact_c8")
+        set(_ch32_chip c8)
+        if(AFFINE_CH32_KEEP_SWD)
+            message(FATAL_ERROR "AFFINE_CH32_KEEP_SWD applies to the Monica V2 (F8U6) boards only")
+        endif()
+    elseif(AFFINE_CH32_BOARD MATCHES "^monica_(lite|std)_v2$")
+        set(_ch32_chip f8)
+        if(NOT AFFINE_BOOT_CH32_USB STREQUAL "usbd")
+            message(FATAL_ERROR "CH32V203F8U6 has no USBFS: Monica V2 boards need AFFINE_BOOT_CH32_USB=usbd")
+        endif()
+        if(AFFINE_CH32_BOARD STREQUAL "monica_lite_v2")
+            set(_ch32_board_id BOOT_BOARD_ID_MONICA_LITE_V2)
+        else()
+            set(_ch32_board_id BOOT_BOARD_ID_MONICA_STD_V2)
+        endif()
+    else()
+        message(FATAL_ERROR "Unknown AFFINE_CH32_BOARD: ${AFFINE_CH32_BOARD} (weact_c8, monica_lite_v2 or monica_std_v2)")
     endif()
-    math(EXPR _ch32_mul "48000000 / ${AFFINE_CH32_HSE_HZ}")
-    math(EXPR _ch32_remainder "48000000 % ${AFFINE_CH32_HSE_HZ}")
-    if(NOT _ch32_remainder EQUAL 0 OR _ch32_mul LESS 2 OR _ch32_mul GREATER 16)
-        message(FATAL_ERROR "HSE must divide 48 MHz with a supported integer PLL multiplier 2..16")
+    if(_ch32_chip STREQUAL "c8")
+        set(AFFINE_CH32_HSE_HZ "8000000" CACHE STRING "CH32 HSE crystal frequency (Hz)")
+        if(NOT AFFINE_CH32_HSE_HZ MATCHES "^[1-9][0-9]*$" OR AFFINE_CH32_HSE_HZ LESS 3000000 OR AFFINE_CH32_HSE_HZ GREATER 24000000)
+            message(FATAL_ERROR "AFFINE_CH32_HSE_HZ must be an integer between 3000000 and 24000000")
+        endif()
+        math(EXPR _ch32_mul "48000000 / ${AFFINE_CH32_HSE_HZ}")
+        math(EXPR _ch32_remainder "48000000 % ${AFFINE_CH32_HSE_HZ}")
+        if(NOT _ch32_remainder EQUAL 0 OR _ch32_mul LESS 2 OR _ch32_mul GREATER 16)
+            message(FATAL_ERROR "HSE must divide 48 MHz with a supported integer PLL multiplier 2..16")
+        endif()
+        set(_ch32_flash_source flash.c)
+    else()
+        set(_ch32_flash_source flash_f8.c)
     endif()
     set(CH32_TARGET_DIR "${CMAKE_CURRENT_SOURCE_DIR}/targets/ch32v203")
     include(cmake/ch32-sdk.cmake)
     add_executable(bootloader_ch32v203
         src/boot_protocol.c src/boot_crypto.c src/boot_image.c src/boot_security.c src/bootloader.c
         ${BOOT_TARGET_COMMON_SOURCES} ${CH32_SDK_SOURCES}
-        ${CH32_TARGET_DIR}/jump_prepare.c ${CH32_TARGET_DIR}/main.c ${CH32_TARGET_DIR}/platform.c ${CH32_TARGET_DIR}/flash.c
+        ${CH32_TARGET_DIR}/jump_prepare.c ${CH32_TARGET_DIR}/main.c ${CH32_TARGET_DIR}/platform.c ${CH32_TARGET_DIR}/${_ch32_flash_source}
         ${CH32_TARGET_DIR}/usb_detach.c ${CH32_TARGET_DIR}/runtime.c ${CH32_TARGET_DIR}/usb.c ${CH32_TARGET_DIR}/usb_irq.c
         ${CH32_TARGET_DIR}/usb_${AFFINE_BOOT_CH32_USB}.c ${CH32_TARGET_DIR}/usb_descriptors.c)
     set_source_files_properties(${CH32_SDK_SOURCES} PROPERTIES COMPILE_OPTIONS "-Wno-unused-parameter")
@@ -702,9 +730,21 @@ if(AFFINE_BUILD_CH32V203)
     else()
         set(_ch32_usbfs 0)
     endif()
-    target_compile_definitions(bootloader_ch32v203 PRIVATE
-        CH32V20x_D6 AFFINE_BOOT_CH32V203=1 AFFINE_CH32_USBFS=${_ch32_usbfs}
-        HSE_VALUE=${AFFINE_CH32_HSE_HZ} AFFINE_CH32_PLL_MUL=RCC_PLLMul_${_ch32_mul})
+    if(_ch32_chip STREQUAL "c8")
+        target_compile_definitions(bootloader_ch32v203 PRIVATE
+            CH32V20x_D6 AFFINE_BOOT_CH32V203=1 AFFINE_CH32_USBFS=${_ch32_usbfs}
+            HSE_VALUE=${AFFINE_CH32_HSE_HZ} AFFINE_CH32_PLL_MUL=RCC_PLLMul_${_ch32_mul})
+    else()
+        # Same 24 KiB boot region, linker script and SDK D6 startup as the C8.
+        target_sources(bootloader_ch32v203 PRIVATE
+            ${CH32_TARGET_DIR}/system_f8.c ${CH32_TARGET_DIR}/sof_trim.c)
+        target_compile_definitions(bootloader_ch32v203 PRIVATE
+            CH32V20x_D6 AFFINE_BOOT_CH32V203=1 AFFINE_CH32_USBFS=0
+            AFFINE_CH32_F8=1 AFFINE_CH32_BOARD_ID=${_ch32_board_id})
+        if(AFFINE_CH32_KEEP_SWD)
+            target_compile_definitions(bootloader_ch32v203 PRIVATE AFFINE_CH32_KEEP_SWD=1)
+        endif()
+    endif()
     set_property(TARGET bootloader_ch32v203 PROPERTY C_EXTENSIONS ON)
     affine_apply_boot_policy(bootloader_ch32v203)
     target_compile_options(bootloader_ch32v203 PRIVATE
@@ -726,7 +766,12 @@ endif()
 
 if(AFFINE_BUILD_CH32V203)
     set(CH32_UPDATER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/targets/ch32v203_blupdater")
-    set(CH32_UPDATER_NAME "ch32v203_bl_updater_${AFFINE_BOOT_CH32_USB}")
+    # C8: ch32v203_bl_updater_usbd / _usbfs; Monica V2: ch32v203_bl_updater_monica_lite_v2 / _std_v2.
+    if(_ch32_chip STREQUAL "c8")
+        set(CH32_UPDATER_NAME "ch32v203_bl_updater_${AFFINE_BOOT_CH32_USB}")
+    else()
+        set(CH32_UPDATER_NAME "ch32v203_bl_updater_${AFFINE_CH32_BOARD}")
+    endif()
     set(CH32_UPDATER_IMAGE_DIR "${CMAKE_CURRENT_BINARY_DIR}/ch32-updater-image")
     set(AFFINE_CH32_UPDATER_CURRENT_BIN "" CACHE FILEPATH "Optional strict deployed-image BIN (paired with CURRENT_ELF)")
     set(AFFINE_CH32_UPDATER_CURRENT_ELF "" CACHE FILEPATH "Optional strict reference ELF proving identity and variant")
@@ -744,7 +789,7 @@ if(AFFINE_BUILD_CH32V203)
         OUTPUT "${CH32_UPDATER_IMAGE_DIR}/updater_image.c" "${CH32_UPDATER_IMAGE_DIR}/updater_image.h"
         COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_updater_image.py"
             --bin "${CMAKE_BINARY_DIR}/bootloader_ch32v203.bin" --elf $<TARGET_FILE:bootloader_ch32v203>
-            --variant "${AFFINE_BOOT_CH32_USB}" --out "${CH32_UPDATER_IMAGE_DIR}" ${_ch32_current_args}
+            --variant "${AFFINE_BOOT_CH32_USB}" --chip "${_ch32_chip}" --out "${CH32_UPDATER_IMAGE_DIR}" ${_ch32_current_args}
         DEPENDS bootloader_ch32v203 "${CMAKE_BINARY_DIR}/bootloader_ch32v203.bin"
             "${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_updater_image.py" ${_ch32_current_depends})
     # Unmodified SDK D6 startup: app main is U-mode, SW_Handler performs the update in M-mode.
@@ -764,8 +809,15 @@ if(AFFINE_BUILD_CH32V203)
         "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/include"
         "${CH32_UPDATER_IMAGE_DIR}" "${CH32_TARGET_DIR}")
     target_include_directories(${CH32_UPDATER_NAME} SYSTEM PRIVATE "${CH32_SRC}/Peripheral/inc" "${CH32_SRC}/Core")
-    target_compile_definitions(${CH32_UPDATER_NAME} PRIVATE CH32V20x_D6 HSE_VALUE=${AFFINE_CH32_HSE_HZ}
-        AFFINE_CH32_USBFS=${_ch32_usbfs})
+    if(_ch32_chip STREQUAL "c8")
+        target_compile_definitions(${CH32_UPDATER_NAME} PRIVATE CH32V20x_D6 HSE_VALUE=${AFFINE_CH32_HSE_HZ}
+            AFFINE_CH32_USBFS=${_ch32_usbfs})
+    else()
+        # Same 0x6000 link address and 32 KiB bound: the updater stays in the
+        # 64 KiB zero-wait area, whatever the larger F8 app slot allows.
+        target_compile_definitions(${CH32_UPDATER_NAME} PRIVATE CH32V20x_D6 AFFINE_CH32_USBFS=0
+            AFFINE_CH32_F8=1 AFFINE_CH32_BOARD_ID=${_ch32_board_id})
+    endif()
     set_property(TARGET ${CH32_UPDATER_NAME} PROPERTY C_EXTENSIONS ON)
     target_compile_options(${CH32_UPDATER_NAME} PRIVATE
         -march=rv32imac_zicsr_zifencei -mabi=ilp32 -msmall-data-limit=0 -Os

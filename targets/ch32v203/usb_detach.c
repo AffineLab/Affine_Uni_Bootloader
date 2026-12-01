@@ -7,6 +7,8 @@
 void boot_ch32_hw_detach(void)
 {
     EXTEN->EXTEN_CTR &= ~EXTEN_USBD_PU_EN;
+#if !defined(AFFINE_CH32_F8)
     USBFSD->BASE_CTRL &= ~USBFS_UC_DEV_PU_EN;
+#endif /* F8U6: USBD only, no USBFS block to touch */
     Delay_Ms(50U);
 }

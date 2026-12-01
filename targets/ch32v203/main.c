@@ -2,6 +2,9 @@
 #include "boot_platform.h"
 #include "ch32v20x.h"
 #include "usb.h"
+#if defined(AFFINE_CH32_F8)
+#include "system_f8.h"
+#endif
 
 uint32_t SystemCoreClock = 48000000U;
 static bootloader_t boot;
@@ -38,6 +41,7 @@ void Delay_Ms(uint32_t ms)
     }
 }
 
+#if !defined(AFFINE_CH32_F8)
 /* SDK startup calls this before main. D6 SetSysClockTo48_HSE sequence. */
 void SystemInit(void)
 {
@@ -69,6 +73,7 @@ void SystemInit(void)
     SysTick->CTLR = 5U;
     /* STE + STCLK(HCLK), STIE remains clear; core_riscv.h */
 }
+#endif /* F8U6: system_f8.c */
 
 int main(void)
 {
@@ -77,6 +82,9 @@ int main(void)
     uint32_t start = boot_platform_millis();
     while ((uint32_t)(boot_platform_millis() - start) < 1000U && !boot.frame_ok_count)
     {
+#if defined(AFFINE_CH32_F8)
+        boot_ch32_f8_poll();
+#endif
         boot_ch32_usb_receive(&boot);
         bootloader_poll(&boot);
     }
@@ -86,6 +94,9 @@ int main(void)
     }
     for (;;)
     {
+#if defined(AFFINE_CH32_F8)
+        boot_ch32_f8_poll();
+#endif
         boot_ch32_usb_receive(&boot);
         bootloader_poll(&boot);
     }

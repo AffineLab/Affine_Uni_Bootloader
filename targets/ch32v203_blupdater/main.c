@@ -4,6 +4,9 @@
 #include "updater_image.h"
 #include "boot_protocol.h"
 #include "identity.h"
+#if defined(AFFINE_CH32_F8)
+#include "targets/ch32v203/flash_hw.h"
+#endif
 
 #include <string.h>
 
@@ -15,11 +18,64 @@ volatile uint32_t g_updater_result;
 static bool g_flash_open;
 uint32_t SystemCoreClock = 8000000U;
 
+#if defined(AFFINE_CH32_F8)
+/*
+ * CH32V203F8U6: the metadata (0x08035000) reads correctly only in enhanced read
+ * mode, and erase/program need it off (RM V2.2 section 32.3). Toggling it needs
+ * LOCK and FLOCK open. The bootloader hands over with EHMOD on; set it again
+ * here rather than rely on that.
+ */
+static inline __attribute__((always_inline)) void enhanced_on(void)
+{
+    FLASH->CTLR |= BOOT_CH32_FLASH_CTLR_EHMOD;
+    for (uint32_t i = 0U; (FLASH->STATR & BOOT_CH32_FLASH_STATR_EHMODS) == 0U && i < BOOT_CH32_FLASH_MODE_WAIT; ++i)
+    {
+    }
+}
+
+static inline __attribute__((always_inline)) bool operation_open(void)
+{
+    if ((FLASH->CTLR & FLASH_CTLR_FAST_LOCK) != 0U)
+    {
+        FLASH->MODEKEYR = 0x45670123U;
+        FLASH->MODEKEYR = 0xCDEF89ABU;
+    }
+    if ((FLASH->CTLR & FLASH_CTLR_FAST_LOCK) != 0U)
+    {
+        return false;
+    }
+    FLASH->CTLR &= ~BOOT_CH32_FLASH_CTLR_EHMOD;
+    FLASH->CTLR |= BOOT_CH32_FLASH_CTLR_RSENACT;
+    for (uint32_t i = 0U; (FLASH->STATR & BOOT_CH32_FLASH_STATR_EHMODS) != 0U && i < BOOT_CH32_FLASH_MODE_WAIT; ++i)
+    {
+    }
+    return true;
+}
+#endif
+
 /* The app does not enumerate USB. A reset restarts the selected bootloader. */
 void SystemInit(void)
 {
     RCC_DeInit();
     SysTick->CTLR = 0U;
+#if defined(AFFINE_CH32_F8)
+    const bool locked = (FLASH->CTLR & FLASH_CTLR_LOCK) != 0U;
+    if (locked)
+    {
+        FLASH_Unlock();
+    }
+    if ((FLASH->CTLR & FLASH_CTLR_FAST_LOCK) != 0U)
+    {
+        FLASH->MODEKEYR = 0x45670123U;
+        FLASH->MODEKEYR = 0xCDEF89ABU;
+    }
+    enhanced_on();
+    FLASH_Lock_Fast();
+    if (locked)
+    {
+        FLASH_Lock();
+    }
+#endif
 }
 
 static void service(void *context)
@@ -102,10 +158,21 @@ static RAM_FLASH bool erase_boot(void *context, uint32_t offset)
     }
     g_flash_open = true;
     FLASH_ClearFlag(FLASH_FLAG_EOP | FLASH_FLAG_WRPRTERR | FLASH_STATR_PGERR);
+#if defined(AFFINE_CH32_F8)
+    const bool opened = operation_open();
+    const FLASH_Status status = opened ? FLASH_ErasePage(BOOT_CH32_FLASH_BASE + offset) : FLASH_TIMEOUT;
+    enhanced_on();
+    FLASH_Lock_Fast();
+    if (status != FLASH_COMPLETE)
+    {
+        return false;
+    }
+#else
     if (FLASH_ErasePage(BOOT_CH32_FLASH_BASE + offset) != FLASH_COMPLETE)
     {
         return false;
     }
+#endif
     for (uint32_t i = 0U; i < BOOT_CH32_ERASE_SIZE; i += 2U)
     {
         if (*(volatile uint16_t *)(BOOT_CH32_FLASH_BASE + offset + i) != BOOT_CH32_ERASED_HALFWORD)
@@ -134,15 +201,22 @@ static RAM_FLASH bool program_boot(void *context, uint32_t offset, const uint8_t
     }
     IWDG->CTLR = 0xAAAAU;
     FLASH_ClearFlag(FLASH_FLAG_EOP | FLASH_FLAG_WRPRTERR | FLASH_STATR_PGERR);
+#if defined(AFFINE_CH32_F8)
+    bool ok = operation_open();
+#else
     FLASH->MODEKEYR = 0x45670123U;
     FLASH->MODEKEYR = 0xCDEF89ABU;
     bool ok = (FLASH->CTLR & FLASH_CTLR_FAST_LOCK) == 0U;
+#endif
     if (ok)
     {
         FLASH_ProgramPage_Fast(BOOT_CH32_FLASH_BASE + offset, (uint32_t *)data);
         ok = FLASH_GetStatus() == FLASH_COMPLETE &&
              (FLASH->STATR & (FLASH_STATR_PGERR | FLASH_FLAG_WRPRTERR)) == 0U;
     }
+#if defined(AFFINE_CH32_F8)
+    enhanced_on();
+#endif
     FLASH_Lock_Fast();
     return ok;
 }
@@ -174,7 +248,7 @@ void SW_Handler(void)
     __asm volatile("fence.i" ::: "memory");
     const boot_updater_io_t io = {
         .context = NULL,
-        .expected = {BOOT_TARGET_ID_CH32V203, BOOT_BOARD_ID_C203_REF, BOOT_LAYOUT_ID_C203_A, UPDATER_VARIANT},
+        .expected = {BOOT_TARGET_ID_CH32V203, BOOT_CH32_BOARD_ID, BOOT_CH32_LAYOUT_ID, UPDATER_VARIANT},
         .boot_size = BOOT_CH32_BOOT_SIZE,
         .erase_size = BOOT_CH32_ERASE_SIZE,
         .identity = running_identity,

@@ -7,6 +7,16 @@ import struct
 import zlib
 
 
+# boot_target_config_t words 0-9 per CH32 layout, and the layout ID each must carry.
+LAYOUTS = {
+    "c8": ((0x08000000, 65536, 0x08006000, 32768, 0x0800E000, 8192,
+            0x20000000, 0x4F00, 4096, 2), 0x43323041),
+    # CH32V203F8U6 (Monica V2): 220 KiB managed, settings sector 0x08037000 excluded.
+    "f8": ((0x08000000, 225280, 0x08006000, 192512, 0x08035000, 8192,
+            0x20000000, 0x4F00, 4096, 2), 0x43323046),
+}
+
+
 def require(ok, message):
     if not ok:
         raise ValueError(message)
@@ -38,7 +48,7 @@ def classify(image):
     return 1 if lp != fallback and fs == fallback else 2 if fs != fallback and lp == fallback else 0
 
 
-def inspect(binary, elf):
+def inspect(binary, elf, chip=None):
     data = elf.read_bytes()
     header = struct.unpack_from("<16sHHIIIIIHHHHHH", data)
     require(data[:7] == b"\x7fELF\x01\x01\x01" and header[2] == 243 and header[4] == 0,
@@ -69,8 +79,9 @@ def inspect(binary, elf):
                if name.startswith("g_target_config") and v[1] == 60]
     require(configs and all(c == configs[0] for c in configs), "missing/ambiguous target config symbols")
     c = configs[0]
-    require(c[:10] == (0x08000000, 65536, 0x08006000, 32768, 0x0800E000, 8192,
-                       0x20000000, 0x4F00, 4096, 2), "unsupported CH32 layout")
+    known = [name for name, (layout, layout_id) in LAYOUTS.items() if c[:10] == layout and c[14] == layout_id]
+    require(len(known) == 1, "unsupported CH32 layout")
+    require(chip is None or known[0] == chip, f"bootloader layout is {known[0]}, not {chip}")
     active = []
     for variant, name in ((1, "USB_LP_CAN1_RX0_IRQHandler"), (2, "USBFS_IRQHandler")):
         value, size, info = symbols[name]
@@ -78,6 +89,7 @@ def inspect(binary, elf):
             require(value + size <= len(image), "handler outside image")
             active.append(variant)
     require(len(active) == 1, "unknown USB variant")
+    require(known[0] != "f8" or active[0] == 1, "CH32V203F8U6 has USBD only")
     require(classify(image) == active[0], "unsupported D6 IRQ-vector identity convention")
     return image, (c[11], c[12], c[14], active[0]), (c[2] - c[0], c[8])
 
@@ -118,11 +130,12 @@ def write_capsule(image, current, identity, geometry, out):
 
 
 def emit(args):
-    image, identity, geometry = inspect(args.bin, args.elf)
+    chip = getattr(args, "chip", "c8")
+    image, identity, geometry = inspect(args.bin, args.elf, chip)
     require(bool(args.current_bin) == bool(args.current_elf), "supply both current BIN and ELF")
     current = None
     if args.current_bin:
-        current, current_identity, current_geometry = inspect(args.current_bin, args.current_elf)
+        current, current_identity, current_geometry = inspect(args.current_bin, args.current_elf, chip)
         require(identity == current_identity and geometry == current_geometry,
                 "current/replacement IDs, layout or USB variant differ")
     require(identity[3] == {"usbd": 1, "usbfs": 2}[args.variant], "artifact variant mismatch")
@@ -136,6 +149,7 @@ if __name__ == "__main__":
     p.add_argument("--current-bin", type=pathlib.Path)
     p.add_argument("--current-elf", type=pathlib.Path)
     p.add_argument("--variant", choices=("usbd", "usbfs"), required=True)
+    p.add_argument("--chip", choices=tuple(LAYOUTS), default="c8", help="expected bootloader layout")
     p.add_argument("--out", type=pathlib.Path, required=True)
     a = p.parse_args()
     require(bool(a.current_bin) == bool(a.current_elf), "supply both current BIN and ELF")
