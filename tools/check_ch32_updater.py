@@ -10,7 +10,10 @@ import zlib
 
 
 def check(directory, variant):
+    """variant: usbd or usbfs (WeAct C8), or a Monica V2 board name (F8U6, USBD)."""
     directory = pathlib.Path(directory)
+    chip = "f8" if variant in ("monica_lite_v2", "monica_std_v2") else "c8"
+    usb = 1 if chip == "f8" else {"usbd": 1, "usbfs": 2}[variant]
     root = pathlib.Path(__file__).resolve().parents[1]
     helpers = runpy.run_path(str(root / "tools/check_ch32.py"))
     require = helpers["require"]
@@ -48,8 +51,8 @@ def check(directory, variant):
     boot = (directory / "bootloader_ch32v203.bin").read_bytes()
     inspect = runpy.run_path(str(root / "tools/embed_updater_image.py"))["inspect"]
     identity = inspect(
-        directory / "bootloader_ch32v203.bin", directory / "bootloader_ch32v203.elf")[1]
-    require(fields[2:6] == identity and fields[5] == {"usbd": 1, "usbfs": 2}[variant], "capsule identity/variant")
+        directory / "bootloader_ch32v203.bin", directory / "bootloader_ch32v203.elf", chip)[1]
+    require(fields[2:6] == identity and fields[5] == usb, "capsule identity/variant")
     require(fields[6:9] == (24576, 4096, len(boot)), "capsule geometry")
     require(payload == boot + b"\xff" * (24576 - len(boot)), "embedded bootloader mismatch")
     require(fields[9] == zlib.crc32(payload) and fields[10] == hashlib.sha256(payload).digest(), "payload CRC/SHA")
@@ -59,7 +62,7 @@ def check(directory, variant):
     current_elf = cache.get("AFFINE_CH32_UPDATER_CURRENT_ELF", "")
     require(bool(current_bin) == bool(current_elf), "incomplete strict reference configuration")
     if current_bin:
-        current, current_identity, geometry = inspect(pathlib.Path(current_bin), pathlib.Path(current_elf))
+        current, current_identity, geometry = inspect(pathlib.Path(current_bin), pathlib.Path(current_elf), chip)
         require(current_identity == identity and geometry == (24576, 4096), "strict reference identity/layout")
         require(fields[11:14] == (len(current), zlib.crc32(current), hashlib.sha256(current).digest()),
                 "strict reference fingerprint")

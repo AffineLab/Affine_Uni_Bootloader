@@ -82,6 +82,10 @@ jobs:
             build-ci/ch32v203-usbfs/ch32v203_bl_updater_usbfs.bin
             build-ci/ch32v203-usbd/bootloader_ch32v203.bin
             build-ci/ch32v203-usbfs/bootloader_ch32v203.bin
+            build-ci/ch32v203-monica_lite_v2/bootloader_ch32v203.bin
+            build-ci/ch32v203-monica_lite_v2/ch32v203_bl_updater_monica_lite_v2.bin
+            build-ci/ch32v203-monica_std_v2/bootloader_ch32v203.bin
+            build-ci/ch32v203-monica_std_v2/ch32v203_bl_updater_monica_std_v2.bin
             build-ci/at32f405-otgfs1/bootloader_at32f405.bin
             build-ci/at32f405-otghs/bootloader_at32f405.bin
             build-ci/rp2350-pico2/bootloader_rp2350.bin
@@ -114,6 +118,14 @@ jobs:
             build-ci/ch32v203-usbd/bootloader_ch32v203.map
             build-ci/ch32v203-usbfs/bootloader_ch32v203.elf
             build-ci/ch32v203-usbfs/bootloader_ch32v203.map
+            build-ci/ch32v203-monica_lite_v2/bootloader_ch32v203.elf
+            build-ci/ch32v203-monica_lite_v2/bootloader_ch32v203.map
+            build-ci/ch32v203-monica_lite_v2/ch32v203_bl_updater_monica_lite_v2.elf
+            build-ci/ch32v203-monica_lite_v2/ch32v203_bl_updater_monica_lite_v2.map
+            build-ci/ch32v203-monica_std_v2/bootloader_ch32v203.elf
+            build-ci/ch32v203-monica_std_v2/bootloader_ch32v203.map
+            build-ci/ch32v203-monica_std_v2/ch32v203_bl_updater_monica_std_v2.elf
+            build-ci/ch32v203-monica_std_v2/ch32v203_bl_updater_monica_std_v2.map
             build-ci/at32f405-otgfs1/bootloader_at32f405.elf
             build-ci/at32f405-otgfs1/bootloader_at32f405.map
             build-ci/at32f405-otghs/bootloader_at32f405.elf

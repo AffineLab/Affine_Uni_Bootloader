@@ -182,6 +182,38 @@ for usb in usbd usbfs; do
     python3 tools/check_ch32_updater.py "${BUILD_ROOT}/ch32v203-${usb}" "${usb}"
 done
 
+# CH32V203F8U6 Monica V2 boards: HSI + SOF trim, USBD only, PID 0x52B2, 188 KiB slot.
+for board in monica_lite_v2 monica_std_v2; do
+    cmake -S . -B "${BUILD_ROOT}/ch32v203-${board}" -G Ninja \
+        -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/riscv-none-elf-gcc.cmake \
+        -DAFFINE_BUILD_CH32V203=ON "-DAFFINE_CH32_BOARD=${board}" \
+        "-DAFFINE_CH32_SDK_DIR=${AFFINE_CH32_SDK_DIR}"
+    ninja -C "${BUILD_ROOT}/ch32v203-${board}" bootloader_ch32v203
+    check_size "CH32V203-${board}" "${BUILD_ROOT}/ch32v203-${board}/bootloader_ch32v203.bin" 24576 22528
+    python3 tools/check_ch32.py "${BUILD_ROOT}/ch32v203-${board}"
+    ninja -C "${BUILD_ROOT}/ch32v203-${board}" "ch32v203_bl_updater_${board}"
+    check_size "CH32V203-updater-${board}" "${BUILD_ROOT}/ch32v203-${board}/ch32v203_bl_updater_${board}.bin" 32768 31744
+    python3 tools/check_ch32_updater.py "${BUILD_ROOT}/ch32v203-${board}" "${board}"
+done
+# A production build's signed-only policy (release.sh's switches; development keys
+# here) and the SWD bring-up build have to fit as well.
+cmake -S . -B "${BUILD_ROOT}/ch32v203-monica-signed" -G Ninja \
+    -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/riscv-none-elf-gcc.cmake \
+    -DAFFINE_BUILD_CH32V203=ON -DAFFINE_CH32_BOARD=monica_std_v2 \
+    -DAFFINE_BOOT_ALLOW_UNSIGNED_UPDATES=0 -DAFFINE_BOOT_REQUIRE_SIGNED_UPDATES=1 \
+    -DAFFINE_BOOT_REQUIRE_ANTI_ROLLBACK_FOR_SIGNED=1 \
+    "-DAFFINE_CH32_SDK_DIR=${AFFINE_CH32_SDK_DIR}"
+ninja -C "${BUILD_ROOT}/ch32v203-monica-signed" bootloader_ch32v203
+check_size "CH32V203-monica-signed" "${BUILD_ROOT}/ch32v203-monica-signed/bootloader_ch32v203.bin" 24576 22528
+python3 tools/check_ch32.py "${BUILD_ROOT}/ch32v203-monica-signed"
+cmake -S . -B "${BUILD_ROOT}/ch32v203-monica-swd" -G Ninja \
+    -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/riscv-none-elf-gcc.cmake \
+    -DAFFINE_BUILD_CH32V203=ON -DAFFINE_CH32_BOARD=monica_lite_v2 -DAFFINE_CH32_KEEP_SWD=ON \
+    "-DAFFINE_CH32_SDK_DIR=${AFFINE_CH32_SDK_DIR}"
+ninja -C "${BUILD_ROOT}/ch32v203-monica-swd" bootloader_ch32v203
+check_size "CH32V203-monica-swd" "${BUILD_ROOT}/ch32v203-monica-swd/bootloader_ch32v203.bin" 24576 22528
+python3 tools/check_ch32.py "${BUILD_ROOT}/ch32v203-monica-swd"
+
 # 28 KiB: the last sector of the 32 KiB boot region holds the E10 UF2 block.
 for board in pico2 rp2354; do
     cmake -S targets/rp2350 -B "${BUILD_ROOT}/rp2350-${board}" -G Ninja \

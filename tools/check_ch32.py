@@ -2,6 +2,7 @@
 """Check CH32 ELF/BIN layout, startup vectors, request reservation and safety symbols."""
 import pathlib
 import re
+import runpy
 import struct
 import sys
 
@@ -49,6 +50,44 @@ def elf_symbols(path):
     return symbols, loads
 
 
+MONICA_BOARDS = {"monica_lite_v2": 0x4D4C5632, "monica_std_v2": 0x4D535632}
+
+
+def cache_value(directory, name, default=""):
+    cache = (pathlib.Path(directory) / "CMakeCache.txt").read_text(encoding="utf-8")
+    match = re.search(r"^" + name + r":[A-Z]+=(.*)$", cache, re.M)
+    return match.group(1) if match else default
+
+
+def usb_string(binary, address, text):
+    expected = bytes([2 + 2 * len(text), 3]) + text.encode("utf-16-le")
+    return binary[address:address + len(expected)] == expected
+
+
+def check_monica(directory, board, symbols, binary):
+    """CH32V203F8U6 Monica V2: F8 layout and IDs, SOF hook, F072-compatible USB identity."""
+    root = pathlib.Path(__file__).resolve().parents[1]
+    stem = pathlib.Path(directory) / "bootloader_ch32v203"
+    inspect = runpy.run_path(str(root / "tools/embed_updater_image.py"))["inspect"]
+    identity = inspect(stem.with_suffix(".bin"), stem.with_suffix(".elf"), "f8")[1]
+    require(identity == (0x43323033, MONICA_BOARDS[board], 0x43323046, 1), "Monica V2 target/board/layout/USBD")
+    conf = (pathlib.Path(directory) / "ch32-sdk-adapted/usb_conf.h").read_text(encoding="utf-8")
+    for name in ("SOF_CALLBACK", "RESET_CALLBACK", "SUSP_CALLBACK"):
+        require(re.search(r"^#define " + name + r"\s*$", conf, re.M), f"adapted usb_conf.h lacks {name}")
+    require(re.search(r"CNTR_SOFM", conf) is not None, "SOF interrupt not in IMR_MSK")
+    if cache_value(directory, "AFFINE_CH32_KEEP_SWD", "OFF").upper() in ("ON", "1", "TRUE", "YES"):
+        return "SWD kept, USB never started"
+    device = binary[symbols["USBD_DeviceDescriptor"]:symbols["USBD_DeviceDescriptor"] + 18]
+    require(device[:2] == bytes([18, 1]) and struct.unpack_from("<HH", device, 8) == (0xAFF1, 0x52B2),
+            "Monica bootloader VID:PID AFF1:52B2")
+    require(tuple(device[14:17]) == (1, 2, 3), "manufacturer/product/serial string indexes")
+    require(usb_string(binary, symbols["USBD_StringVendor"], "AffineLab") and
+            usb_string(binary, symbols["USBD_StringProduct"], "Affine Uni Bootloader"),
+            "F072 Monica manufacturer/product strings")
+    require(0x20000000 <= symbols["USBD_StringSerial"] < symbols["_ebss"], "serial string is filled in RAM at start-up")
+    return "AFF1:52B2, UID serial, SOF trim hook"
+
+
 def check(directory):
     stem = pathlib.Path(directory) / "bootloader_ch32v203"
     check_startup((pathlib.Path(directory) / "ch32-sdk-adapted/startup.S").read_text(encoding="utf-8"))
@@ -73,6 +112,9 @@ def check(directory):
                  "FLASH_Unlock_Fast", "FLASH_ROM_WRITE")
     require(not any(name.startswith(forbidden) for name in symbols),
             "unexpected option/protection function linked")
+    board = cache_value(directory, "AFFINE_CH32_BOARD", "weact_c8")
+    if board in MONICA_BOARDS:
+        print(f"PASS {board}: F8 layout C20F, " + check_monica(directory, board, symbols, binary))
     print(f"PASS CH32: entry={base:#010x}, mtvec table={base + 4:#010x}, "
           f"mstatus=0x1888 (MPP=M), BIN={len(binary)}, headroom={24576 - len(binary)}, "
           f"RAM bss end={symbols['_ebss']:#010x}, "
