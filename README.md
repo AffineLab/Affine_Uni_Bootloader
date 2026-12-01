@@ -10,6 +10,7 @@ A USB CDC bootloader for Affine boards, with 24 KiB STM32/AT32/CH32 and 32 KiB R
 | STM32G431 | Mai / Curva | `0x52B0` | `0x08006000`-`0x0801CFFF` (92 KiB) | `0x0801E000`- | USB |
 | AT32F405 xC | Reference (board ID proposed) | `0x52B3` (proposed) | `0x08006000`-`0x0803EFFF` (228 KiB) | `0x0803F000`- | USB FS or HS |
 | CH32V203C8 | Reference (all IDs proposed) | `0x52B5` (proposed) | `0x08006000`-`0x0800DFFF` (32 KiB) | `0x0800E000`- (two 4 KiB copies) | USB USBD or USBFS |
+| CH32V203F8U6 | Monica Lite V2, Monica Standard V2 (board and layout IDs proposed) | `0x52B2` | `0x08006000`-`0x08034FFF` (188 KiB) | `0x08035000`- (two 4 KiB copies) | USB USBD |
 | STM32H503 | Linnea | `0x52B1` | `0x08006000`-`0x0801BFFF` (88 KiB) | `0x0801C000`- | USB |
 | RP2350 / RP2354 | Pico 2 or RP2354 (`AFFINE_RP2350_BOARD`, all IDs proposed) | `0x52B4` (proposed) | `0x10008000`-`0x101FDFFF` (2008 KiB) | `0x101FE000`- | USB FS |
 
@@ -18,6 +19,7 @@ The bootloader occupies `0x08000000`-`0x08005FFF` on STM32/AT32/CH32 and `0x1000
 - **STM32G431**: `0x0801D000`-`0x0801DFFF` is the application's settings page (Mai_stm32) and is never erased. The first flash page holds a boot guard that starts the ST ROM DFU loader if the rest of the bootloader is incomplete; `g431_bl_updater` replaces the bootloader in the field from an application.
 - **STM32F072**: Cortex-M0 has no VTOR, so the bootloader copies the application vectors to SRAM and remaps it: applications must start their RAM at `0x200000C0`. Monica Lite R1 builds have the same boot guard.
 - **STM32H503**: `-DAFFINE_BOOT_STM32H503_KEYCHIP_LAYOUT=ON` limits the slot to 40 KiB (`0x08006000`-`0x0800FFFF`) for Keychip.
+- **CH32V203F8U6** (Monica V2): `0x08037000`-`0x08037FFF` is the application's settings sector, outside the flash the bootloader manages; no request can erase or write it. The part has no crystal, BOOT0 or reset pin: the bootloader runs from the HSI trimmed against USB SOF, switches SWD off before USB starts (the pads are shared), and reports the Monica bootloader PID and the application's USB serial number.
 
 ## Building
 
@@ -34,6 +36,8 @@ ninja -C build-g431 bootloader_stm32g431 g431_bl_updater
 | `AFFINE_BOOT_AT32_USB` | `otgfs1` (default, HICK48 with SOF trimming) or `otghs` (on-chip HS PHY, requires HEXT 12 MHz); point `AFFINE_AT32_SDK_DIR` at the external [pinned SDK](targets/at32f405/PORTING.md) |
 | `AFFINE_BOOT_TRANSPORT` | `usb` (default); STM32F072 also `uart` (USART1 on PA9/PA10, 115200 8N1, see `targets/stm32f072/board_pins.h`) and `dual`, which listens on both and stays with the first channel that sends a valid frame header until reset |
 | `AFFINE_BOOT_F072_BOARD` | `monica` (default) or `monica_lite_r1` |
+| `AFFINE_CH32_BOARD` | `weact_c8` (default, CH32V203C8T6 with an HSE crystal), `monica_lite_v2` or `monica_std_v2` (CH32V203F8U6, USBD only) |
+| `AFFINE_CH32_KEEP_SWD` | Monica V2 bring-up only: keep SWD on PA13/PA14; USB is then never started |
 | `AFFINE_BOOT_KEYS_HEADER` | key header from `tools/generate_boot_keys_header.py`; without it the development keys in `include/boot_keys.h` are used |
 | `AFFINE_BOOT_ALLOW_UNSIGNED_UPDATES` and the other policy switches | see [include/boot_policy.h](include/boot_policy.h) |
 | `AFFINE_BOOT_KEYCHIP_PRODUCTION_POLICY` | H503 Keychip: signed, anti-rollback updates only; requires `AFFINE_BOOT_KEYS_HEADER` |
@@ -51,14 +55,14 @@ cmake -S . -B build-ch32-usbd -G Ninja \
 cmake --build build-ch32-usbd --target bootloader_ch32v203
 ```
 
-Use `usbfs` in a second directory for the other peripheral. It needs xPack riscv-none-elf-gcc 15.2.0-1 (on `PATH`, or `RISCV_NONE_ELF_TOOLCHAIN_ROOT` / `AFFINE_RISCV_TOOLCHAIN_ROOT`); no newlib is linked. [CH32 port notes](targets/ch32v203/PORTING.md) have the SDK evidence, the application contract and the board results:
+Use `usbfs` in a second directory for the other peripheral, or `-DAFFINE_CH32_BOARD=monica_lite_v2` / `monica_std_v2` (instead of the USB and HSE options) for the Monica V2 boards. It needs xPack riscv-none-elf-gcc 15.2.0-1 (on `PATH`, or `RISCV_NONE_ELF_TOOLCHAIN_ROOT` / `AFFINE_RISCV_TOOLCHAIN_ROOT`); no newlib is linked. [CH32 port notes](targets/ch32v203/PORTING.md) have the SDK evidence, the application contract and the board results:
 
 - The bootloader executes at the zero alias `0x00000000`; program its BIN at `0x08000000` (wchisp over the ROM ISP works).
 - Applications link at `0x00006000` with the SDK D6 startup; the protocol and flash address of the slot stay `0x08006000`. Apps linked at `0x08006000` are rejected.
 - Applications keep SRAM `0x20004F00`-`0x20004FFF` free; writing `0x424F4F54` at `0x20004F00` and resetting is a one-shot request to stay in the bootloader.
 - Erased flash reads `0xE339`, not `0xFF`.
-- USBD is tested on a WeAct CH32V203C8T6 board; USBFS is untested.
-- `ch32v203_bl_updater_usbd` / `_usbfs` (same build directory, built explicitly) is an application that replaces the bootloader in the field, flashed through the existing bootloader; it needs no BOOT0 press. It refuses a mismatched target, board, layout or USB variant before erasing and returns to the bootloader.
+- USBD is tested on a WeAct CH32V203C8T6 board; USBFS and the Monica V2 (CH32V203F8U6) builds are untested on hardware.
+- `ch32v203_bl_updater_usbd` / `_usbfs` / `_monica_lite_v2` / `_monica_std_v2` (same build directory, built explicitly) is an application that replaces the bootloader in the field, flashed through the existing bootloader; it needs no BOOT0 press. It refuses a mismatched target, board, layout or USB variant before erasing and returns to the bootloader.
 
 RP2350 is a standalone secure Arm project: `cmake -S targets/rp2350 -B build-rp2350 -G Ninja -DCMAKE_BUILD_TYPE=MinSizeRel -DPICO_SDK_PATH=<sdk> `-Dpicotool_DIR=<installed-package>`, then `cmake --build build-rp2350`; add `-DAFFINE_RP2350_BOARD=rp2354` for RP2354. It includes an offset test app by default (`AFFINE_RP2350_BUILD_TEST_APP=OFF` disables it). See [RP2350 port notes](targets/rp2350/PORTING.md) for the pinned tools, app contract, watchdog request, E10 UF2 block and board results. This target is not yet in `tools/release.sh`.
 
@@ -98,7 +102,7 @@ An update is `BEGIN`, then `SET_MANIFEST` for a signed image, `DATA` chunks in o
 
 ## Tests
 
-`bash tools/ci.sh` builds the supported targets and variants, checks the 24 KiB STM32/AT32/CH32 or 28 KiB RP2350 image limit (Pico 2 and RP2354 builds), and runs `tests/host/run.py`. Host tests cover core/dual-transport clean and lossy links, AT32/RP2350 CDC adapters against fakes and external SDK headers, RP2350 NOR page writes, and CH32 flash/layout/entry/jump cleanup and CDC packet buffering. `tools/check_rp2350.py <build-dir>` inspects both RP2350 ELF/BIN/UF2 artifacts without hardware.
+`bash tools/ci.sh` builds the supported targets and variants, checks the 24 KiB STM32/AT32/CH32 or 28 KiB RP2350 image limit (Pico 2 and RP2354 builds), and runs `tests/host/run.py`. Host tests cover core/dual-transport clean and lossy links, AT32/RP2350 CDC adapters against fakes and external SDK headers, RP2350 NOR page writes, CH32 flash/layout/entry/jump cleanup and CDC packet buffering, and for the CH32V203F8U6 the settings-sector bounds, per-sector write eligibility, enhanced-read switching, SOF trim loop and USB serial number. `tools/check_rp2350.py <build-dir>` inspects both RP2350 ELF/BIN/UF2 artifacts without hardware.
 
 ## License
 
