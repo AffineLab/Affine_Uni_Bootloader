@@ -13,15 +13,16 @@ def run(root, out):
     write = module["write_capsule"]
     out.mkdir(parents=True, exist_ok=True)
 
-    def fixture(name, variant, board=0x43323052):
+    c8_layout = (0x08000000, 65536, 0x08006000, 32768, 0x0800E000, 8192, 0x20000000, 0x4F00, 4096, 2)
+    f8_layout = (0x08000000, 225280, 0x08006000, 192512, 0x08035000, 8192, 0x20000000, 0x4F00, 4096, 2)
+
+    def fixture(name, variant, board=0x43323052, layout=c8_layout, layout_id=0x43323041):
         image = bytearray(1024)
         struct.pack_into("<I", image, 0, 0x2000006F)
         struct.pack_into("<I", image, 12, 256)
         struct.pack_into("<I", image, 4 + 36 * 4, 300 if variant == 1 else 256)
         struct.pack_into("<I", image, 4 + 59 * 4, 300 if variant == 2 else 256)
-        struct.pack_into("<15I", image, 512, 0x08000000, 65536, 0x08006000, 32768,
-                         0x0800E000, 8192, 0x20000000, 0x4F00, 4096, 2, 256,
-                         0x43323033, board, 1, 0x43323041)
+        struct.pack_into("<15I", image, 512, *layout, 256, 0x43323033, board, 1, layout_id)
         names = b"\0g_target_config\0USB_LP_CAN1_RX0_IRQHandler\0USBFS_IRQHandler\0"
         syms = bytes(16) + struct.pack("<IIIBBH", 1, 512, 60, 0x11, 0, 1)
         for symbol, is_active in ((b"USB_LP_CAN1_RX0_IRQHandler", variant == 1), (b"USBFS_IRQHandler", variant == 2)):
@@ -98,4 +99,31 @@ def run(root, out):
         pass
     else:
         raise AssertionError("accepted incomplete strict reference")
-    print("ALL PASS: updater generator default/strict policies, D6 classifier, ELF/BIN, IDs and USB variant refusals")
+    # CH32V203F8U6 (Monica V2): its own layout tuple and ID, USBD only, and an
+    # updater build for one chip refuses the other's bootloader.
+    def refused(*call):
+        try:
+            call[0](*call[1:])
+        except ValueError:
+            return True
+        return False
+
+    lite = fixture("f8-lite", 1, 0x4D4C5632, f8_layout, 0x43323046)
+    assert inspect(*lite, "f8")[1] == (0x43323033, 0x4D4C5632, 0x43323046, 1)
+    assert inspect(*lite)[2] == (24576, 4096)
+    assert refused(inspect, *lite, "c8") and refused(inspect, *fixture("c8-again", 1), "f8")
+    assert refused(inspect, *fixture("f8-usbfs", 2, 0x4D4C5632, f8_layout, 0x43323046))
+    assert refused(inspect, *fixture("f8-c20a", 1, 0x4D4C5632, f8_layout, 0x43323041))
+    assert refused(inspect, *fixture("c8-c20f", 1, 0x43323052, c8_layout, 0x43323046))
+    args = SimpleNamespace(bin=lite[0], elf=lite[1], current_bin=None, current_elf=None,
+                           variant="usbd", chip="f8", out=out / "f8")
+    fields = struct.unpack("<10I32s2I32sI", module["emit"](args))
+    assert fields[2:6] == (0x43323033, 0x4D4C5632, 0x43323046, 1) and fields[6:8] == (24576, 4096)
+    standard = fixture("f8-std", 1, 0x4D535632, f8_layout, 0x43323046)
+    args.current_bin, args.current_elf = standard
+    assert refused(module["emit"], args)
+    args.current_bin = args.current_elf = None
+    args.chip = "c8"
+    assert refused(module["emit"], args)
+    print("ALL PASS: updater generator default/strict policies, D6 classifier, ELF/BIN, IDs and USB variant refusals, "
+          "C8/F8 layouts")

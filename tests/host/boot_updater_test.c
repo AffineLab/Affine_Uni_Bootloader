@@ -6,6 +6,7 @@
 #include "targets/ch32v203_blupdater/identity.h"
 #include "boot_crypto.h"
 #include "boot_protocol.h"
+#include "boot_target_ids.h"
 
 #define SIZE 24576U
 #define ERASE 4096U
@@ -15,6 +16,7 @@ static boot_updater_header_t header;
 static unsigned operations, cut, erases, pages, resets, finishes, services;
 static bool bad_identity, bad_variant, corrupt, bad_final_read, late_body_corruption;
 static uint32_t request;
+static boot_updater_identity_t current_ids = {1U, 2U, 3U, 0U};
 static boot_updater_outcome_t last_outcome;
 
 static uint32_t variant(void)
@@ -54,7 +56,7 @@ static bool body_complete(void)
 static bool identity(void *context, boot_updater_identity_t *out)
 {
     (void)context;
-    *out = (boot_updater_identity_t){1U, 2U, 3U, variant()};
+    *out = (boot_updater_identity_t){current_ids.target_id, current_ids.board_id, current_ids.layout_id, variant()};
     if (bad_identity)
     {
         out->board_id ^= 1U;
@@ -320,7 +322,33 @@ int main(void)
     reset();
     bad_final_read = true;
     assert(run_update(&io) == BOOT_UPDATER_IO_ERROR && resets == 0U);
-    printf("ALL PASS: updater default/strict policies, D6 classification, untouched-reset/damaged-halt, "
+
+    /* CH32 boards share target C203 and the USBD variant: board and layout IDs
+     * keep a WeAct C8, a Monica Lite V2 and a Monica Standard V2 apart. */
+    const boot_updater_identity_t c8 = {BOOT_TARGET_ID_CH32V203, BOOT_BOARD_ID_C203_REF, BOOT_LAYOUT_ID_C203_A, 1U};
+    const boot_updater_identity_t lite = {BOOT_TARGET_ID_CH32V203, BOOT_BOARD_ID_MONICA_LITE_V2, BOOT_LAYOUT_ID_C203_F8, 1U};
+    const boot_updater_identity_t standard = {BOOT_TARGET_ID_CH32V203, BOOT_BOARD_ID_MONICA_STD_V2, BOOT_LAYOUT_ID_C203_F8, 1U};
+    const boot_updater_identity_t *boards[3] = {&c8, &lite, &standard};
+    for (unsigned updater = 0U; updater < 3U; ++updater)
+    {
+        for (unsigned capsule = 0U; capsule < 3U; ++capsule)
+        {
+            for (unsigned installed = 0U; installed < 3U; ++installed)
+            {
+                reset();
+                io.expected = *boards[updater];
+                header.identity = *boards[capsule];
+                seal();
+                current_ids = *boards[installed];
+                const bool match = updater == capsule && capsule == installed;
+                const boot_updater_result_t result = run_update(&io);
+                assert(match ? result == BOOT_UPDATER_UPDATED : result == BOOT_UPDATER_BAD_IDENTITY);
+                assert(match ? erases == 6U : erases == 0U);
+                assert(resets == 1U);
+            }
+        }
+    }
+    printf("ALL PASS: updater default/strict policies, D6 classification, untouched-reset/damaged-halt, C8/Monica V2 IDs, "
            "order/E339/CRC/IDs/variant/idempotence/readback, %u interruption boundaries\n", total);
     return 0;
 }

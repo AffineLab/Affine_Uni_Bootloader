@@ -33,6 +33,7 @@ REPO = HERE.parents[1]
 TOOL = REPO / "tools" / "boot_test.py"
 AES_KEY = "00112233445566778899aabbccddeeff"
 TARGET_ID = "0x47343331"
+CH32_F8_BOARDS = {"BOOT_BOARD_ID_MONICA_LITE_V2": 0x4D4C5632, "BOOT_BOARD_ID_MONICA_STD_V2": 0x4D535632}
 CORE_SOURCES = [REPO / "src" / f"{name}.c" for name in ("bootloader", "boot_protocol", "boot_image", "boot_security", "boot_crypto")]
 
 results: list[tuple[str, bool]] = []
@@ -80,6 +81,15 @@ def make_fixtures(fx: pathlib.Path) -> None:
               "--anti-rollback", "--security-version", "9",
               "--manifest-nonce", "000102030405060708090A0B0C0D0E0F",
               *extra, "--manifest-out", fx / f"ch32-{name}.manifest"])
+    # The same image for the CH32V203F8U6 Monica V2 boards and their C20F layout.
+    for board in CH32_F8_BOARDS.values():
+        for name, extra in (("signed", []), ("encrypted", ["--encrypted"])):
+            must([sys.executable, TOOL, "COM0", "flash", fx / "ch32-odd.bin", "--dry-run",
+                  "--target-id", "0x43323033", "--board-id", f"0x{board:08X}", "--flash-layout-id", "0x43323046",
+                  "--manifest-key", fx / "key.pem", "--manifest-key-id", "2",
+                  "--anti-rollback", "--security-version", "9",
+                  "--manifest-nonce", "000102030405060708090A0B0C0D0E0F",
+                  *extra, "--manifest-out", fx / f"ch32f8-{board:08X}-{name}.manifest"])
 
 
 def build(cc: str, out: pathlib.Path, fx: pathlib.Path) -> dict[str, pathlib.Path]:
@@ -302,6 +312,57 @@ def main() -> int:
     r = run([ch32_detach])
     (logs / "ch32_detach_test.log").write_text(r.stdout + r.stderr)
     check("CH32 USBD/USBFS pull-ups and 50 ms detach (host register fakes)",
+          r.returncode == 0 and "ALL PASS" in r.stdout)
+
+    # CH32V203F8U6 (Monica V2 boards): flash_f8.c with the real core, per board ID.
+    for macro, board in CH32_F8_BOARDS.items():
+        f8_flash = out / (f"ch32_f8_flash_test_{board:08X}" + (".exe" if os.name == "nt" else ""))
+        must([*ch32_common, f"-I{fx}", '-DAFFINE_BOOT_KEYS_OVERRIDE_HEADER="keys.h"', "-DAFFINE_BOOT_CH32V203=1",
+              "-DAFFINE_CH32_F8=1", f"-DAFFINE_CH32_BOARD_ID={macro}", "-Wno-int-to-pointer-cast",
+              "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+              HERE / "ch32_f8_flash_test.c", REPO / "targets/ch32v203/flash_f8.c", *CORE_SOURCES,
+              REPO / "targets/common/boot_target_common.c", "-o", f8_flash])
+        r = run([f8_flash, fx], timeout=600)
+        (logs / f"ch32_f8_flash_test_{board:08X}.log").write_text(r.stdout + r.stderr)
+        check(f"CH32 F8U6 0x{board:08X}: settings sector, per-unit eligibility, EHMOD, updates (host fakes)",
+              r.returncode == 0 and "ALL PASS" in r.stdout)
+    f8_detach = out / ("ch32_f8_detach_test.exe" if os.name == "nt" else "ch32_f8_detach_test")
+    must([*ch32_common, "-DAFFINE_CH32_F8=1", HERE / "ch32_detach_test.c", REPO / "targets/ch32v203/usb_detach.c",
+          "-o", f8_detach])
+    r = run([f8_detach])
+    (logs / "ch32_f8_detach_test.log").write_text(r.stdout + r.stderr)
+    check("CH32 F8U6 USBD pull-up and 50 ms detach, no USBFS access (host register fakes)",
+          r.returncode == 0 and "ALL PASS" in r.stdout)
+    sof_trim = out / ("ch32_sof_trim_test.exe" if os.name == "nt" else "ch32_sof_trim_test")
+    must([args.cc, "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", f"-I{REPO}",
+          HERE / "ch32_sof_trim_test.c", REPO / "targets/ch32v203/sof_trim.c", "-o", sof_trim])
+    scenarios = ("settle", "reverse", "reverse_negative", "reverse_small_step", "big_step", "small_step",
+                 "jitter", "jitter_settle", "jitter_reverse", "restarts")
+    outputs = [run([sof_trim, name]) for name in scenarios]
+    (logs / "ch32_sof_trim_test.log").write_text("".join(r.stdout + r.stderr for r in outputs))
+    check("CH32 F8U6 SOF HSI trim at 48 MHz (settle, reversed/odd steps, jitter, restarts)",
+          all(r.returncode == 0 and "ALL PASS" in r.stdout for r in outputs))
+    # The F072 serial-number code, copied verbatim out of its source into a host build.
+    f072_desc = (REPO / "targets/stm32f072/usbd_desc.c").read_text(encoding="utf-8")
+    f072_header = (REPO / "targets/stm32f072/usbd_desc.h").read_text(encoding="utf-8")
+    functions = [re.search(r"^static void " + name + r"\([^;{]*\)\s*^\{.*?^}$", f072_desc, re.M | re.S).group(0)
+                 for name in ("Get_SerialNum", "IntToUnicode")]
+    macros = re.findall(r"^#define (?:DEVICE_ID[123]|USB_SIZ_STRING_SERIAL)\b.*$", f072_header, re.M)
+    assert len(macros) == 4, macros
+    generated = out / "f072_serial.c"
+    generated.write_text("\n".join([
+        "#include <stdint.h>", "extern uint8_t host_uid[12];", "#define UID_BASE ((uintptr_t)host_uid)",
+        *macros, "#define USB_DESC_TYPE_STRING 0x03U",
+        "uint8_t USBD_StringSerial[USB_SIZ_STRING_SERIAL] = {USB_SIZ_STRING_SERIAL, USB_DESC_TYPE_STRING};",
+        "static void IntToUnicode(uint32_t value, uint8_t *pbuf, uint8_t len);", *functions,
+        "void f072_get_serial(void) { Get_SerialNum(); }",
+        "uint32_t f072_serial_size(void) { return USB_SIZ_STRING_SERIAL; }", ""]), encoding="utf-8")
+    serial = out / ("ch32_usb_serial_test.exe" if os.name == "nt" else "ch32_usb_serial_test")
+    must([args.cc, "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", f"-I{REPO}",
+          HERE / "ch32_usb_serial_test.c", generated, "-o", serial])
+    r = run([serial])
+    (logs / "ch32_usb_serial_test.log").write_text(r.stdout + r.stderr)
+    check("CH32 F8U6 USB serial number equals the STM32F072 Monica bootloader's (host)",
           r.returncode == 0 and "ALL PASS" in r.stdout)
 
     # Source fixtures exercise the guard; both real adapted files are checked in CI.
