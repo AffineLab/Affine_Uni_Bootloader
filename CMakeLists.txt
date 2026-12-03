@@ -779,3 +779,5 @@ if(AFFINE_BUILD_CH32V203)
         COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:${CH32_UPDATER_NAME}>
             "${CMAKE_BINARY_DIR}/${CH32_UPDATER_NAME}.bin")
 endif()
+
+include(cmake/arm-updaters.cmake)

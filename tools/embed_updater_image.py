@@ -82,6 +82,77 @@ def inspect(binary, elf):
     return image, (c[11], c[12], c[14], active[0]), (c[2] - c[0], c[8])
 
 
+def arm_elf(elf):
+    data = elf.read_bytes()
+    header = struct.unpack_from("<16sHHIIIIIHHHHHH", data)
+    require(data[:7] == b"\x7fELF\x01\x01\x01" and header[2] == 40, "expected Cortex-M ELF32")
+    sections = [struct.unpack_from("<10I", data, header[6] + i * header[11]) for i in range(header[12])]
+    symbols = {}
+    for section in sections:
+        if section[1] != 2:
+            continue
+        strings = sections[section[6]]
+        names = data[strings[4]:strings[4] + strings[5]]
+        for offset in range(section[4], section[4] + section[5], section[9]):
+            name, value, size, info, _, _ = struct.unpack_from("<IIIBBH", data, offset)
+            symbols[names[name:].split(b"\0", 1)[0].decode()] = (value, size, info)
+    loads = [struct.unpack_from("<8I", data, header[5] + i * header[9]) for i in range(header[10])]
+    return data, header, symbols, [p for p in loads if p[0] == 1 and p[4]]
+
+
+def classify_arm(image, ram_end, at32):
+    if len(image) < 376:
+        return 0
+    words = struct.unpack_from("<94I", image)
+    handler = lambda a: a & 1 and 0x08000001 <= a < 0x08006000
+    if not 0x20000000 < words[0] <= ram_end or words[0] & 7 or not handler(words[1]):
+        return 0
+    if any(words[i] for i in (7, 8, 9, 10, 13)):
+        return 0
+    if not at32:
+        return 1
+    fallback, fs, hs = (words[i] for i in (2, 83, 93))
+    if not all(handler(a) for a in (fallback, fs, hs)):
+        return 0
+    return 1 if fs != fallback and hs == fallback else 2 if hs != fallback and fs == fallback else 0
+
+
+def inspect_arm(binary, elf, target):
+    data, header, symbols, loads = arm_elf(elf)
+    image = binary.read_bytes()
+    require(header[4] & ~1 == symbols["Reset_Handler"][0] & ~1, "ELF entry/reset mismatch")
+    end = 0
+    for ph in loads:
+        offset = ph[3] - 0x08000000
+        require(0 <= offset < offset + ph[4] <= 24576, "ELF load outside boot region")
+        require(image[offset:offset + ph[4]] == data[ph[1]:ph[1] + ph[4]], "ELF/BIN mismatch")
+        end = max(end, offset + ph[4])
+    require(len(image) == end, "unexpected BIN extent")
+    configs = [struct.unpack_from("<15I", image, v[0] - 0x08000000) for name, v in symbols.items()
+               if name.startswith("g_target_config") and v[1] == 60]
+    require(configs and all(c == configs[0] for c in configs), "missing/ambiguous target config symbols")
+    c = configs[0]
+    if target == "at32f405":
+        require(c[:10] == (0x08000000, 262144, 0x08006000, 233472, 0x0803F000, 4096,
+                           0x20000000, 104448, 2048, 4), "unsupported AT32 layout")
+        require((c[11], c[12], c[14]) == (0x41343035, 0x41343052, 0x41343041), "AT32 IDs")
+        variant = classify_arm(image, 0x20019700, True)
+        require(variant in (1, 2), "unclassifiable AT32 USB vectors")
+        name = "OTGFS1_IRQHandler" if variant == 1 else "OTGHS_IRQHandler"
+        require(struct.unpack_from("<I", image, (83 if variant == 1 else 93) * 4)[0] == symbols[name][0],
+                "AT32 IRQ symbol/vector mismatch")
+    else:
+        require(c[:3] == (0x08000000, 131072, 0x08006000) and
+                c[4:10] == (0x0801C000, 16384, 0x20000000, 32768, 8192, 16), "unsupported H503 layout")
+        require((c[3], c[11], c[12], c[14]) in
+                ((90112, 0x48353033, 0x4C504835, 0x48353041),
+                 (40960, 0x48353033, 0x4B434835, 0x48354B43)), "H503 IDs/slot")
+        variant = classify_arm(image, 0x20007F00, False)
+        require(variant == 1, "invalid H503 boot vectors")
+    require(struct.unpack_from("<I", image, 4)[0] == symbols["Reset_Handler"][0], "BIN reset vector")
+    return image, (c[11], c[12], c[14], variant), (24576, c[8])
+
+
 def write_capsule(image, current, identity, geometry, out):
     """Shared container serialization; target inspectors supply identity/geometry."""
     boot_size, erase_size = geometry
@@ -118,14 +189,19 @@ def write_capsule(image, current, identity, geometry, out):
 
 
 def emit(args):
-    image, identity, geometry = inspect(args.bin, args.elf)
+    target = getattr(args, "target", "ch32v203")
+    inspector = inspect if target == "ch32v203" else lambda b, e: inspect_arm(b, e, target)
+    image, identity, geometry = inspector(args.bin, args.elf)
     require(bool(args.current_bin) == bool(args.current_elf), "supply both current BIN and ELF")
     current = None
     if args.current_bin:
-        current, current_identity, current_geometry = inspect(args.current_bin, args.current_elf)
+        current, current_identity, current_geometry = inspector(args.current_bin, args.current_elf)
         require(identity == current_identity and geometry == current_geometry,
                 "current/replacement IDs, layout or USB variant differ")
-    require(identity[3] == {"usbd": 1, "usbfs": 2}[args.variant], "artifact variant mismatch")
+    require(identity[3] == {"usbd": 1, "usbfs": 2, "otgfs1": 1, "otghs": 2,
+                            "linnea": 1, "keychip": 1}[args.variant], "artifact variant mismatch")
+    if target == "stm32h503":
+        require((identity[2] == 0x48354B43) == (args.variant == "keychip"), "H503 artifact layout mismatch")
     return write_capsule(image, current, identity, geometry, args.out)
 
 
@@ -135,7 +211,8 @@ if __name__ == "__main__":
     p.add_argument("--elf", type=pathlib.Path, required=True)
     p.add_argument("--current-bin", type=pathlib.Path)
     p.add_argument("--current-elf", type=pathlib.Path)
-    p.add_argument("--variant", choices=("usbd", "usbfs"), required=True)
+    p.add_argument("--target", choices=("ch32v203", "at32f405", "stm32h503"), default="ch32v203")
+    p.add_argument("--variant", choices=("usbd", "usbfs", "otgfs1", "otghs", "linnea", "keychip"), required=True)
     p.add_argument("--out", type=pathlib.Path, required=True)
     a = p.parse_args()
     require(bool(a.current_bin) == bool(a.current_elf), "supply both current BIN and ELF")
