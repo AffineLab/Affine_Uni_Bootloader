@@ -21,3 +21,9 @@ def check_capsule(raw, payload, replacement, identity, geometry, current=None):
 def cache_values(directory, prefix):
     return dict(re.findall(r"^(" + prefix + r"[A-Z0-9_]+):[^=]+=([^\r\n]*)$",
                            (directory / "CMakeCache.txt").read_text(encoding="utf-8"), re.M))
+
+
+def check_linked_capsule(binary, symbols, base, replacement, identity, geometry, current=None):
+    header, payload = (symbols[name] - base for name in ("g_updater_header", "g_updater_image"))
+    check_capsule(binary[header:header + 116], binary[payload:payload + geometry[0]],
+                  replacement, identity, geometry, current)

@@ -4,17 +4,17 @@
 import argparse
 import pathlib
 
-from check_platform_capsule import cache_values, check_capsule
-from check_rp2350 import check, elf_symbols
-from embed_platform_updater import rp2350
-from embed_updater_image import require
+from check_platform_capsule import cache_values, check_linked_capsule
+from check_rp2350 import check
+from elf32 import elf_addresses, require
+from embed_updater_image import rp2350
 
 
 def inspect(directory, board):
     base, end = 0x10008000, 0x101FE000
     stem = directory / "blupdater" / f"rp2350_bl_updater_{board}"
     check(stem, base, end, 0x10007F00)
-    symbols, _ = elf_symbols(stem.with_suffix(".elf"))
+    symbols, _ = elf_addresses(stem.with_suffix(".elf"), 40)
     lo, hi = symbols["__data_start__"], symbols["__data_end__"]
     for function in ("erase_sector", "program_page", "flash_range_erase", "flash_range_program"):
         require(lo <= (symbols[function] & ~1) < hi, f"{function} is outside copied SRAM")
@@ -28,8 +28,7 @@ def inspect(directory, board):
         current_elf = pathlib.Path(cache["AFFINE_RP2350_UPDATER_CURRENT_ELF"])
         require(rp2350(current, current_elf, board) == (identity, geometry), "strict reference identity")
     image = stem.with_suffix(".bin").read_bytes()
-    h, payload = (symbols[key] - base for key in ("g_updater_header", "g_updater_image"))
-    check_capsule(image[h:h + 116], image[payload:payload + geometry[0]], replacement, identity, geometry, current)
+    check_linked_capsule(image, symbols, base, replacement, identity, geometry, current)
     print(f"PASS {stem.name}: BIN={len(image)}, slot={end-base}, headroom={end-base-len(image)}, SRAM={lo:#x}..{hi:#x}")
 
 

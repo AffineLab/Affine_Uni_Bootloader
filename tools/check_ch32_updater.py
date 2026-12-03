@@ -1,21 +1,20 @@
 #!/usr/bin/env python3
 """Inspect the CH32 updater ELF/BIN/capsule and RAM flash-worker placement."""
-import hashlib
 import pathlib
 import re
-import runpy
 import struct
 import sys
-import zlib
+
+
+from check_platform_capsule import cache_values, check_linked_capsule
+from elf32 import elf_addresses, require
+from embed_updater_image import inspect
 
 
 def check(directory, variant):
     directory = pathlib.Path(directory)
-    root = pathlib.Path(__file__).resolve().parents[1]
-    helpers = runpy.run_path(str(root / "tools/check_ch32.py"))
-    require = helpers["require"]
     stem = directory / f"ch32v203_bl_updater_{variant}"
-    symbols, loads = helpers["elf_symbols"](stem.with_suffix(".elf"))
+    symbols, loads = elf_addresses(stem.with_suffix(".elf"), 243)
     binary = stem.with_suffix(".bin").read_bytes()
     require(symbols["_start"] == 0x6000 and symbols["_vector_base"] == 0x6004, "app entry/vector alias")
     require(struct.unpack_from("<I", binary, 4)[0] == 0x6000, "D6 app vector 0")
@@ -38,33 +37,18 @@ def check(directory, variant):
     require(re.search(r"li\s+t0,\s*0x0\s*\n\s*csrw\s+0x804", startup) is not None,
             "software interrupt frames require hardware stacking off")
     require(struct.unpack_from("<I", binary, 4 + 14 * 4)[0] == symbols["SW_Handler"], "M-mode SW handler missing")
-    payload_offset = symbols["g_updater_image"] - 0x6000
-    payload = binary[payload_offset:payload_offset + 24576]
-    header_offset = symbols["g_updater_header"] - 0x6000
-    raw = binary[header_offset:header_offset + 116]
-    fields = struct.unpack("<10I32s2I32sI", raw)
-    require(len(payload) == 24576 and fields[:2] == (0x55424641, 2), "capsule header/payload")
-    require(zlib.crc32(raw[:-4] + bytes(4)) == fields[-1], "capsule header CRC")
-    boot = (directory / "bootloader_ch32v203.bin").read_bytes()
-    inspect = runpy.run_path(str(root / "tools/embed_updater_image.py"))["inspect"]
-    identity = inspect(
-        directory / "bootloader_ch32v203.bin", directory / "bootloader_ch32v203.elf")[1]
-    require(fields[2:6] == identity and fields[5] == {"usbd": 1, "usbfs": 2}[variant], "capsule identity/variant")
-    require(fields[6:9] == (24576, 4096, len(boot)), "capsule geometry")
-    require(payload == boot + b"\xff" * (24576 - len(boot)), "embedded bootloader mismatch")
-    require(fields[9] == zlib.crc32(payload) and fields[10] == hashlib.sha256(payload).digest(), "payload CRC/SHA")
-    cache = dict(re.findall(r"^(AFFINE_CH32_UPDATER_CURRENT_(?:BIN|ELF)):FILEPATH=(.*)$",
-                            (directory / "CMakeCache.txt").read_text(encoding="utf-8"), re.M))
+    boot = directory / "bootloader_ch32v203"
+    replacement, identity, geometry = inspect(boot.with_suffix(".bin"), boot.with_suffix(".elf"))
+    require(identity[3] == {"usbd": 1, "usbfs": 2}[variant], "capsule identity/variant")
+    cache = cache_values(directory, "AFFINE_CH32_UPDATER_")
     current_bin = cache.get("AFFINE_CH32_UPDATER_CURRENT_BIN", "")
     current_elf = cache.get("AFFINE_CH32_UPDATER_CURRENT_ELF", "")
     require(bool(current_bin) == bool(current_elf), "incomplete strict reference configuration")
+    current = None
     if current_bin:
-        current, current_identity, geometry = inspect(pathlib.Path(current_bin), pathlib.Path(current_elf))
-        require(current_identity == identity and geometry == (24576, 4096), "strict reference identity/layout")
-        require(fields[11:14] == (len(current), zlib.crc32(current), hashlib.sha256(current).digest()),
-                "strict reference fingerprint")
-    else:
-        require(fields[11:14] == (0, 0, bytes(32)), "default policy must omit current fingerprint")
+        current, current_identity, current_geometry = inspect(pathlib.Path(current_bin), pathlib.Path(current_elf))
+        require((current_identity, current_geometry) == (identity, geometry), "strict reference identity/layout")
+    check_linked_capsule(binary, symbols, 0x6000, replacement, identity, geometry, current)
     policy = "strict reference" if current_bin else "metadata/vector default"
     print(f"PASS {stem.name}: BIN={len(binary)}, slot headroom={32768-len(binary)}, "
           f"RAM worker={lo:#x}..{hi:#x}, U-mode startup/M-mode SW handler, capsule CRC/SHA/IDs/variant, {policy}")

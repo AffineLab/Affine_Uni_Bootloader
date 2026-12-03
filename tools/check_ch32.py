@@ -5,9 +5,8 @@ import re
 import struct
 import sys
 
-def require(condition, message):
-    if not condition:
-        raise ValueError(message)
+from elf32 import elf_addresses, require
+
 
 def check_startup(source):
     """Require MPP=M before the SDK startup's mret into main."""
@@ -25,34 +24,10 @@ def check_startup(source):
             "startup must write mstatus=0x1888 (MPP=M) before mret into main")
 
 
-def elf_symbols(path):
-    data = path.read_bytes()
-    require(data[:7] == b"\x7fELF\x01\x01\x01", "expected ELF32 little-endian")
-    header = struct.unpack_from("<16sHHIIIIIHHHHHH", data)
-    require(header[2] == 243, "expected RISC-V ELF")
-    sections = [struct.unpack_from("<10I", data, header[6] + i * header[11])
-                for i in range(header[12])]
-    symbols = {}
-    for section in sections:
-        if section[1] != 2:  # SHT_SYMTAB
-            continue
-        strings = sections[section[6]]
-        names = data[strings[4]:strings[4] + strings[5]]
-        for offset in range(section[4], section[4] + section[5], section[9]):
-            name, value, _, _, _, _ = struct.unpack_from("<IIIBBH", data, offset)
-            symbols[names[name:].split(b"\0", 1)[0].decode()] = value
-    loads = []
-    for i in range(header[10]):
-        segment = struct.unpack_from("<8I", data, header[5] + i * header[9])
-        if segment[0] == 1 and segment[4]:  # PT_LOAD with file contents
-            loads.append((segment[3], segment[4]))
-    return symbols, loads
-
-
 def check(directory):
     stem = pathlib.Path(directory) / "bootloader_ch32v203"
     check_startup((pathlib.Path(directory) / "ch32-sdk-adapted/startup.S").read_text(encoding="utf-8"))
-    symbols, loads = elf_symbols(stem.with_suffix(".elf"))
+    symbols, loads = elf_addresses(stem.with_suffix(".elf"), 243)
     binary = stem.with_suffix(".bin").read_bytes()
     base = 0x00000000
     require(symbols["_start"] == base, "entry not at SDK zero alias")

@@ -2,10 +2,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "boot_crypto.h"
-#include "boot_protocol.h"
-#include "targets/common/boot_updater.h"
-#include "targets/stm32_blupdater/identity.h"
+#include "updater_fixture.h"
+#include "targets/common/blupdater/stm32_identity.h"
 
 #if defined(TEST_RP2350)
 #define SPAN 0x7000U
@@ -57,20 +55,6 @@ static void stamp(uint8_t *bytes)
     const uint32_t start = ERASE / 2U;
     const uint32_t record[] = {0x44524147U, SPAN - start, body_sum(bytes, start, SPAN - start)};
     memcpy(bytes + STAMP_OFFSET, record, sizeof(record));
-}
-
-static void reseal(boot_updater_header_t *header)
-{
-    header->header_crc32 = 0;
-    header->header_crc32 = boot_crc32_update(0, header, sizeof(*header));
-}
-
-static void sha(const uint8_t *bytes, uint32_t length, uint8_t out[32])
-{
-    boot_sha256_context_t state;
-    boot_sha256_init(&state);
-    boot_sha256_update(&state, bytes, length);
-    boot_sha256_final(&state, out);
 }
 
 static void initialize(void)
@@ -197,8 +181,8 @@ int main(void)
         .identity = {1, 2, 3, 1}, .boot_size = SPAN, .erase_size = ERASE,
         .image_size = SPAN, .image_crc32 = boot_crc32_update(0, replacement, SPAN)
     };
-    sha(replacement, SPAN, capsule.image_sha256);
-    reseal(&capsule);
+    fixture_sha256(replacement, SPAN, capsule.image_sha256);
+    fixture_seal(&capsule);
     initialize();
     boot_updater_io_t io = {
         .expected = capsule.identity, .boot_size = SPAN, .erase_size = ERASE,
@@ -228,8 +212,8 @@ int main(void)
     boot_updater_header_t strict = capsule;
     strict.current_size = SPAN;
     strict.current_crc32 = boot_crc32_update(0, previous, SPAN);
-    sha(previous, SPAN, strict.current_sha256);
-    reseal(&strict);
+    fixture_sha256(previous, SPAN, strict.current_sha256);
+    fixture_seal(&strict);
     initialize();
     flash[SPAN - 1U] ^= 1U;
     assert(boot_updater_run(&strict, replacement, &io) == BOOT_UPDATER_UNKNOWN_CURRENT && operations == 0);

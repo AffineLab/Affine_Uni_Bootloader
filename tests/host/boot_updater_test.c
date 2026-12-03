@@ -2,10 +2,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "targets/common/boot_updater.h"
-#include "targets/ch32v203_blupdater/identity.h"
-#include "boot_crypto.h"
-#include "boot_protocol.h"
+#include "targets/ch32v203/blupdater/identity.h"
+#include "updater_fixture.h"
 
 #define SIZE 24576U
 #define ERASE 4096U
@@ -169,20 +167,6 @@ static void service(void *context)
     ++services;
 }
 
-static void digest(const uint8_t *bytes, uint8_t out[32])
-{
-    boot_sha256_context_t hash;
-    boot_sha256_init(&hash);
-    boot_sha256_update(&hash, bytes, SIZE);
-    boot_sha256_final(&hash, out);
-}
-
-static void seal(void)
-{
-    header.header_crc32 = 0U;
-    header.header_crc32 = boot_crc32_update(0U, &header, sizeof(header));
-}
-
 static void reset(void)
 {
     memcpy(flash, old, SIZE);
@@ -199,16 +183,16 @@ static void reset(void)
     header.erase_size = ERASE;
     header.image_size = SIZE;
     header.image_crc32 = boot_crc32_update(0U, image, SIZE);
-    digest(image, header.image_sha256);
-    seal();
+    fixture_sha256(image, SIZE, header.image_sha256);
+    fixture_seal(&header);
 }
 
 static void strict_mode(void)
 {
     header.current_size = SIZE;
     header.current_crc32 = boot_crc32_update(0U, old, SIZE);
-    digest(old, header.current_sha256);
-    seal();
+    fixture_sha256(old, SIZE, header.current_sha256);
+    fixture_seal(&header);
 }
 
 static boot_updater_result_t run_update(const boot_updater_io_t *io)
@@ -255,14 +239,14 @@ int main(void)
     image[1234] ^= 1U;
     reset();
     header.identity.board_id ^= 1U;
-    seal();
+    fixture_seal(&header);
     assert(run_update(&io) == BOOT_UPDATER_BAD_IDENTITY && erases == 0U && resets == 1U);
     reset();
     bad_identity = true;
     assert(run_update(&io) == BOOT_UPDATER_BAD_IDENTITY && erases == 0U && resets == 1U);
     reset();
     header.identity.variant = 2U;
-    seal();
+    fixture_seal(&header);
     assert(run_update(&io) == BOOT_UPDATER_BAD_VARIANT && erases == 0U && resets == 1U);
     reset();
     bad_variant = true;
@@ -309,7 +293,7 @@ int main(void)
     assert(run_update(&io) == BOOT_UPDATER_CURRENT && erases == 0U && resets == 1U);
     reset();
     header.current_crc32 = 1U;
-    seal();
+    fixture_seal(&header);
     assert(run_update(&io) == BOOT_UPDATER_BAD_IMAGE && erases == 0U && resets == 1U);
     reset();
     corrupt = true;

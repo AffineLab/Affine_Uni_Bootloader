@@ -6,10 +6,8 @@ import pathlib
 import struct
 import zlib
 
-
-def require(ok, message):
-    if not ok:
-        raise ValueError(message)
+from elf32 import read_elf, require
+from patch_boot_guard import body_sum
 
 
 def classify(image):
@@ -39,36 +37,13 @@ def classify(image):
 
 
 def inspect(binary, elf):
-    data = elf.read_bytes()
-    header = struct.unpack_from("<16sHHIIIIIHHHHHH", data)
-    require(data[:7] == b"\x7fELF\x01\x01\x01" and header[2] == 243 and header[4] == 0,
-            "expected zero-linked RISC-V ELF32")
-    sections = [struct.unpack_from("<10I", data, header[6] + i * header[11]) for i in range(header[12])]
-    symbols = {}
-    for section in sections:
-        if section[1] != 2:
-            continue
-        strings = sections[section[6]]
-        names = data[strings[4]:strings[4] + strings[5]]
-        for offset in range(section[4], section[4] + section[5], section[9]):
-            name, value, size, info, _, _ = struct.unpack_from("<IIIBBH", data, offset)
-            symbols[names[name:].split(b"\0", 1)[0].decode()] = (value, size, info)
+    data, header, symbols, loads = read_elf(elf, 243)
+    require(header[4] == 0, "expected zero-linked RISC-V ELF32")
     image = binary.read_bytes()
     require(len(image) > 256 and struct.unpack_from("<I", image, 4)[0] == 0,
             "missing D6 zero-alias startup/vector table")
-    # Verify all ELF load bytes against the supplied BIN; reject unrelated pairs.
-    end = 0
-    for i in range(header[10]):
-        ph = struct.unpack_from("<8I", data, header[5] + i * header[9])
-        if ph[0] == 1 and ph[4]:
-            require(ph[3] + ph[4] <= 24576, "ELF load outside boot region")
-            require(image[ph[3]:ph[3] + ph[4]] == data[ph[1]:ph[1] + ph[4]], "ELF/BIN mismatch")
-            end = max(end, ph[3] + ph[4])
-    require(len(image) == end, "unexpected BIN extent")
-    configs = [struct.unpack_from("<15I", image, v[0]) for name, v in symbols.items()
-               if name.startswith("g_target_config") and v[1] == 60]
-    require(configs and all(c == configs[0] for c in configs), "missing/ambiguous target config symbols")
-    c = configs[0]
+    bind_image(image, data, loads, 0, 24576)
+    c = target_config(image, symbols, 0)
     require(c[:10] == (0x08000000, 65536, 0x08006000, 32768, 0x0800E000, 8192,
                        0x20000000, 0x4F00, 4096, 2), "unsupported CH32 layout")
     active = []
@@ -80,24 +55,6 @@ def inspect(binary, elf):
     require(len(active) == 1, "unknown USB variant")
     require(classify(image) == active[0], "unsupported D6 IRQ-vector identity convention")
     return image, (c[11], c[12], c[14], active[0]), (c[2] - c[0], c[8])
-
-
-def arm_elf(elf):
-    data = elf.read_bytes()
-    header = struct.unpack_from("<16sHHIIIIIHHHHHH", data)
-    require(data[:7] == b"\x7fELF\x01\x01\x01" and header[2] == 40, "expected Cortex-M ELF32")
-    sections = [struct.unpack_from("<10I", data, header[6] + i * header[11]) for i in range(header[12])]
-    symbols = {}
-    for section in sections:
-        if section[1] != 2:
-            continue
-        strings = sections[section[6]]
-        names = data[strings[4]:strings[4] + strings[5]]
-        for offset in range(section[4], section[4] + section[5], section[9]):
-            name, value, size, info, _, _ = struct.unpack_from("<IIIBBH", data, offset)
-            symbols[names[name:].split(b"\0", 1)[0].decode()] = (value, size, info)
-    loads = [struct.unpack_from("<8I", data, header[5] + i * header[9]) for i in range(header[10])]
-    return data, header, symbols, [p for p in loads if p[0] == 1 and p[4]]
 
 
 def classify_arm(image, ram_end, at32):
@@ -118,20 +75,11 @@ def classify_arm(image, ram_end, at32):
 
 
 def inspect_arm(binary, elf, target):
-    data, header, symbols, loads = arm_elf(elf)
+    data, header, symbols, loads = read_elf(elf, 40)
     image = binary.read_bytes()
     require(header[4] & ~1 == symbols["Reset_Handler"][0] & ~1, "ELF entry/reset mismatch")
-    end = 0
-    for ph in loads:
-        offset = ph[3] - 0x08000000
-        require(0 <= offset < offset + ph[4] <= 24576, "ELF load outside boot region")
-        require(image[offset:offset + ph[4]] == data[ph[1]:ph[1] + ph[4]], "ELF/BIN mismatch")
-        end = max(end, offset + ph[4])
-    require(len(image) == end, "unexpected BIN extent")
-    configs = [struct.unpack_from("<15I", image, v[0] - 0x08000000) for name, v in symbols.items()
-               if name.startswith("g_target_config") and v[1] == 60]
-    require(configs and all(c == configs[0] for c in configs), "missing/ambiguous target config symbols")
-    c = configs[0]
+    bind_image(image, data, loads, 0x08000000, 24576)
+    c = target_config(image, symbols, 0x08000000)
     if target == "at32f405":
         require(c[:10] == (0x08000000, 262144, 0x08006000, 233472, 0x0803F000, 4096,
                            0x20000000, 104448, 2048, 4), "unsupported AT32 layout")
@@ -151,6 +99,113 @@ def inspect_arm(binary, elf, target):
         require(variant == 1, "invalid H503 boot vectors")
     require(struct.unpack_from("<I", image, 4)[0] == symbols["Reset_Handler"][0], "BIN reset vector")
     return image, (c[11], c[12], c[14], variant), (24576, c[8])
+
+
+F072_BOARDS = {"monica": 0x4D4F4E43, "monica_lite_r1": 0x4D4C5231}
+F072_TRANSPORTS = {"usb": 1, "uart": 2, "dual": 3}
+RP2350_BOARDS = {"pico2": 0x52323350, "rp2354": 0x52333534}
+ESP_IDENTITY = (0x45533353, 0x45533357, 0x45533341, 1)
+
+
+def guard_start(image, record_offset):
+    require(len(image) >= record_offset + 16, "truncated guard record")
+    magic, length, expected = struct.unpack_from("<III", image, record_offset)
+    begin = len(image) - length
+    require(magic == 0x44524147 and length > 0 and length % 4 == 0 and
+            record_offset + 16 <= begin <= 2048 and body_sum(image[begin:]) == expected,
+            "missing or invalid stamped guard")
+    return begin
+
+
+def bind_image(image, data, loads, base, limit, stamp=None):
+    end = 0
+    for ph in loads:
+        offset = ph[3] - base
+        require(0 <= offset < offset + ph[4] <= limit, "ELF load outside boot region")
+        raw = bytearray(data[ph[1]:ph[1] + ph[4]])
+        if stamp is not None and offset <= stamp and stamp + 12 <= offset + len(raw):
+            raw[stamp + 4 - offset:stamp + 12 - offset] = image[stamp + 4:stamp + 12]
+        require(raw == image[offset:offset + ph[4]], "ELF/BIN mismatch")
+        end = max(end, offset + ph[4])
+    require(end <= len(image) <= end + (3 if stamp is not None else 0) and
+            all(value == 0xFF for value in image[end:]), "invalid BIN extent")
+
+
+def target_config(image, symbols, base):
+    cfg = [struct.unpack_from("<15I", image, value - base)
+           for name, (value, size, _) in symbols.items()
+           if name.startswith("g_target_config") and size == 60 and base <= value <= base + len(image) - 60]
+    require(cfg and all(c == cfg[0] for c in cfg), "missing or inconsistent boot layout")
+    return cfg[0]
+
+
+def bind_arm(image, elf, base, limit, stamp=None):
+    data, head, symbols, loads = read_elf(elf, 40)
+    bind_image(image, data, loads, base, limit, stamp)
+    return head, symbols, target_config(image, symbols, base)
+
+
+def stm32(image, elf, target, board, transport):
+    f072 = target == "stm32f072"
+    base, boot_size = 0x08000000, 24576
+    require(192 <= len(image) <= boot_size, "STM32 image bounds")
+    vectors = struct.unpack_from("<48I", image)
+    ram_end = 0x20003F00 if f072 else 0x20007F00
+    handler = lambda v: bool(v & 1 and base <= v < base + boot_size)
+    require(0x20000000 < vectors[0] <= ram_end and vectors[0] % 8 == 0 and handler(vectors[1]),
+            "invalid STM32 entry vectors")
+    stamp = (0xC0 if f072 else 0x1D8) if not f072 or board == "monica_lite_r1" else None
+    if stamp is not None:
+        begin = guard_start(image, stamp)
+        require(vectors[1] - base < begin, "guard does not own the reset entry")
+    if f072:
+        variant = F072_TRANSPORTS[transport]
+        expected = (0x46303732, F072_BOARDS[board], 0x46303741, variant)
+        fallback, uart1, uart2, usb = (vectors[i] for i in (2, 43, 44, 47))
+        require(all(map(handler, (fallback, uart1, uart2, usb))) and
+                not (uart1 != fallback and uart2 != fallback), "invalid F072 IRQ aliases")
+        require((int(usb != fallback) | (2 * int(uart1 != fallback or uart2 != fallback))) == variant,
+                "wrong F072 transport")
+    else:
+        expected = (0x47343331, 0x4D414931, 0x47343341, 1)
+    if elf:
+        head, symbols, cfg = bind_arm(image, elf, base, boot_size, stamp)
+        require(vectors[1] == symbols["Reset_Handler"][0] and
+                head[4] & ~1 == vectors[1] & ~1, "invalid ELF reset entry")
+        require((cfg[11], cfg[12], cfg[14]) == expected[:3] and
+                cfg[:4] == (base, 0x20000, 0x08006000, 0x19800 if f072 else 0x17000),
+                "incorrect STM32 board or slot")
+        if stamp is not None:
+            require(symbols["_guard_end"][0] - base == begin and
+                    symbols["g_boot_guard_record"][0] - base == stamp, "ELF guard mismatch")
+    else:
+        require(not f072, "F072 requires a matching ELF")
+    return expected, (boot_size, 2048)
+
+
+def rp2350(image, elf, board):
+    base, span = 0x10000000, 0x7000
+    _, symbols, cfg = bind_arm(image, elf, base, span)
+    marker, end = (symbols[name][0] for name in ("embedded_block", "__embedded_block_end"))
+    require(base <= marker < end <= base + 4096 and
+            struct.unpack_from("<I", image, marker - base)[0] == 0xFFFFDED3, "missing RP2350 IMAGE_DEF")
+    stack, reset = struct.unpack_from("<II", image)
+    require(stack == symbols["__StackTop"][0] and reset == symbols["_reset_handler"][0] | 1 and
+            symbols["__flash_binary_start"][0] == base and
+            symbols["__flash_binary_end"][0] == base + len(image), "invalid RP2350 entry")
+    identity = (0x52323335, RP2350_BOARDS[board], 0x52323341, 1)
+    require((cfg[11], cfg[12], cfg[14]) == identity[:3] and cfg[:6] ==
+            (base, 0x200000, 0x10008000, 0x1F6000, 0x101FE000, 0x2000), "incorrect RP2350 board/layout")
+    return identity, (span, 4096)
+
+
+def esp32s3(image):
+    require(0x120 <= len(image) <= 0x100000 and image[0] == 0xE9 and
+            0 < image[1] <= 16 and struct.unpack_from("<H", image, 12)[0] == 9, "invalid ESP32-S3 image")
+    require(struct.unpack_from("<I", image, 0x20)[0] == 0xABCD5432 and
+            image[0x50:0x70].split(b"\0", 1)[0] == b"affine_esp32s3_agent", "wrong ESP32-S3 factory project")
+    return ESP_IDENTITY, (0x100000, 4096)
+
 
 
 def write_capsule(image, current, identity, geometry, out, alignment=4):
@@ -188,32 +243,65 @@ def write_capsule(image, current, identity, geometry, out, alignment=4):
     return header
 
 
+VARIANTS = {
+    "ch32v203": {"usbd": 1, "usbfs": 2},
+    "at32f405": {"otgfs1": 1, "otghs": 2},
+    "stm32h503": {"linnea": 1, "keychip": 1},
+}
+
+
+def qualified_image(binary, elf, args):
+    target = getattr(args, "target", "ch32v203")
+    if target in VARIANTS:
+        require(elf is not None, "a matching bootloader ELF is required")
+        image, identity, geometry = (inspect(binary, elf) if target == "ch32v203"
+                                     else inspect_arm(binary, elf, target))
+        require(identity[3] == VARIANTS[target].get(args.variant), "artifact variant mismatch")
+        if target == "stm32h503":
+            require((identity[2] == 0x48354B43) == (args.variant == "keychip"), "H503 artifact layout mismatch")
+    else:
+        image = binary.read_bytes()
+        if target == "rp2350":
+            require(elf is not None, "RP2350 requires a matching ELF")
+            identity, geometry = rp2350(image, elf, args.board)
+        elif target == "esp32s3":
+            identity, geometry = esp32s3(image)
+        else:
+            identity, geometry = stm32(image, elf, target, args.board, args.transport)
+    return image, identity, geometry
+
+
 def emit(args):
     target = getattr(args, "target", "ch32v203")
-    inspector = inspect if target == "ch32v203" else lambda b, e: inspect_arm(b, e, target)
-    image, identity, geometry = inspector(args.bin, args.elf)
-    require(bool(args.current_bin) == bool(args.current_elf), "supply both current BIN and ELF")
+    require(not args.current_elf or args.current_bin, "strict ELF requires BIN")
+    if target in VARIANTS:
+        require(bool(args.current_bin) == bool(args.current_elf), "supply both current BIN and ELF")
+    image, identity, geometry = qualified_image(args.bin, args.elf, args)
     current = None
     if args.current_bin:
-        current, current_identity, current_geometry = inspector(args.current_bin, args.current_elf)
-        require(identity == current_identity and geometry == current_geometry,
+        current, current_identity, current_geometry = qualified_image(args.current_bin, args.current_elf, args)
+        require((current_identity, current_geometry) == (identity, geometry),
                 "current/replacement IDs, layout or USB variant differ")
-    require(identity[3] == {"usbd": 1, "usbfs": 2, "otgfs1": 1, "otghs": 2,
-                            "linnea": 1, "keychip": 1}[args.variant], "artifact variant mismatch")
-    if target == "stm32h503":
-        require((identity[2] == 0x48354B43) == (args.variant == "keychip"), "H503 artifact layout mismatch")
-    return write_capsule(image, current, identity, geometry, args.out)
+        if getattr(args, "board", None) == "monica_lite_r1":
+            require(current[:2048] == image[:2048], "strict image would require erasing the recovery page")
+    alignment = 65536 if target == "esp32s3" else 4
+    return write_capsule(image, current, identity, geometry, args.out, alignment)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bin", type=pathlib.Path, required=True)
+    parser.add_argument("--elf", type=pathlib.Path)
+    parser.add_argument("--current-bin", type=pathlib.Path)
+    parser.add_argument("--current-elf", type=pathlib.Path)
+    parser.add_argument("--target", choices=(*VARIANTS, "stm32f072", "stm32g431", "rp2350", "esp32s3"),
+                        default="ch32v203")
+    parser.add_argument("--variant", choices=[variant for family in VARIANTS.values() for variant in family])
+    parser.add_argument("--board")
+    parser.add_argument("--transport")
+    parser.add_argument("--out", type=pathlib.Path, required=True)
+    emit(parser.parse_args())
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--bin", type=pathlib.Path, required=True)
-    p.add_argument("--elf", type=pathlib.Path, required=True)
-    p.add_argument("--current-bin", type=pathlib.Path)
-    p.add_argument("--current-elf", type=pathlib.Path)
-    p.add_argument("--target", choices=("ch32v203", "at32f405", "stm32h503"), default="ch32v203")
-    p.add_argument("--variant", choices=("usbd", "usbfs", "otgfs1", "otghs", "linnea", "keychip"), required=True)
-    p.add_argument("--out", type=pathlib.Path, required=True)
-    a = p.parse_args()
-    require(bool(a.current_bin) == bool(a.current_elf), "supply both current BIN and ELF")
-    emit(a)
+    main()

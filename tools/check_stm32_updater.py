@@ -4,12 +4,12 @@
 import argparse
 import pathlib
 import re
-import subprocess
 import struct
 
-from check_platform_capsule import cache_values, check_capsule
-from embed_platform_updater import stm32
-from embed_updater_image import arm_elf, require
+from check_arm_updater import check_ram_branches
+from check_platform_capsule import cache_values, check_linked_capsule
+from elf32 import read_elf, require
+from embed_updater_image import bind_image, stm32
 
 
 def check(directory, target, board, transport):
@@ -20,7 +20,7 @@ def check(directory, target, board, transport):
     request = 0x20003F00 if f072 else 0x20007F00
     stem = directory / name
     elf = stem.with_suffix(".elf")
-    data, head, entries, loads = arm_elf(elf)
+    data, head, entries, loads = read_elf(elf, 40)
     s = {key: value[0] for key, value in entries.items()}
     image = stem.with_suffix(".bin").read_bytes()
     require(0 < len(image) <= slot and len(image) == s["__updater_image_size"], "updater exceeds slot or ELF size")
@@ -30,10 +30,7 @@ def check(directory, target, board, transport):
     require(stack == request == s["__boot_request"] and reset == head[4] == s["Reset_Handler"] and reset & 1,
             "entry vectors or request reservation")
     require(nmi == s["NMI_Handler"] and fault == s["fault_halt"], "NMI/fault vectors")
-    for ph in loads:
-        offset = ph[3] - 0x08006000
-        require(0 <= offset < offset + ph[4] <= len(image) and
-                data[ph[1]:ph[1] + ph[4]] == image[offset:offset + ph[4]], "ELF/BIN load mismatch")
+    bind_image(image, data, loads, 0x08006000, len(image))
     lo, hi = s["__ram_flash_start"], s["__ram_flash_end"]
     require((0x200000C0 if f072 else 0x20000000) <= s["_sdata"] <= lo < hi <= s["_edata"] and
             s["_ebss"] <= s["__stack_bottom"] == request - 4096, "RAM boundaries")
@@ -41,17 +38,7 @@ def check(directory, target, board, transport):
         addresses = [address for name, address in s.items() if name == function or name.startswith(function + ".")]
         require(addresses and all(lo <= address & ~1 < hi for address in addresses), f"{function} outside SRAM")
     require(not any(k.startswith(("HAL_FLASH_", "FLASH_OB", "rom_loader")) for k in s), "unexpected flash/ROM path")
-    dis = subprocess.check_output(["arm-none-eabi-objdump", "-d", str(elf)], text=True)
-    for line in dis.splitlines():
-        insn = re.match(r"\s*([0-9a-f]+):\s+(?:[0-9a-f]{4}\s+)+([a-z.]+)\s+(.*)", line)
-        if not insn or not lo <= int(insn[1], 16) < hi:
-            continue
-        mnemonic = insn[2].split(".")[0]
-        if mnemonic.startswith("b") and mnemonic not in {"bic", "bics", "bfi", "bfc", "bkpt"}:
-            branch = re.match(r"([0-9a-f]+)\s+<", insn[3])
-            require((branch and lo <= int(branch[1], 16) < hi) or
-                    (mnemonic == "bx" and insn[3] == "lr"), f"unsafe SRAM branch: {line}")
-    startup = re.search(r"<Reset_Handler>:(.*?)(?=\n[0-9a-f]+ <|\Z)", dis, re.S)[1]
+    startup = check_ram_branches(elf, lo, hi)
     if f072:
         require("40010000" in startup and re.search(r"cmp\s+r\d+, #48\b", startup) and s["_sdata"] == 0x200000C0,
                 "startup must install and remap the 48 SRAM vectors")
@@ -73,8 +60,7 @@ def check(directory, target, board, transport):
         current_elf = cache.get(prefix + "CURRENT_ELF")
         require(stm32(current, pathlib.Path(current_elf) if current_elf else None, target, board, transport) ==
                 (identity, geometry), "strict reference identity")
-    h, payload = (s[key] - 0x08006000 for key in ("g_updater_header", "g_updater_image"))
-    check_capsule(image[h:h + 116], image[payload:payload + geometry[0]], replacement, identity, geometry, current)
+    check_linked_capsule(image, s, 0x08006000, replacement, identity, geometry, current)
     print(f"PASS {name}: BIN={len(image)}, slot={slot}, headroom={slot-len(image)}, SRAM={lo:#x}..{hi:#x}")
 
 

@@ -6,23 +6,8 @@ import pathlib
 import struct
 
 from check_platform_capsule import check_capsule
-from embed_platform_updater import esp32s3
-from embed_updater_image import require
-
-
-def symbols(elf):
-    head = struct.unpack_from("<16sHHIIIIIHHHHHH", elf)
-    require(head[0][:7] == b"\x7fELF\x01\x01\x01" and head[2] == 94, "expected Xtensa ELF32")
-    sections = [struct.unpack_from("<10I", elf, head[6] + i * head[11]) for i in range(head[12])]
-    names = {}
-    for section in sections:
-        if section[1] == 2:
-            table = sections[section[6]]
-            strings = elf[table[4]:table[4] + table[5]]
-            for i in range(section[4], section[4] + section[5], section[9]):
-                name, address, size, _, _, _ = struct.unpack_from("<IIIBBH", elf, i)
-                names[strings[name:].split(b"\0", 1)[0].decode()] = (address, size)
-    return head[4], names
+from elf32 import read_elf, require
+from embed_updater_image import esp32s3
 
 
 def app_segments(image):
@@ -43,7 +28,9 @@ def check(directory, agent):
     stem = directory / "affine_esp32s3_bl_updater"
     binary = stem.with_suffix(".bin").read_bytes()
     require(0 < len(binary) <= 0x400000, "OTA app exceeds slot")
-    entry, names = symbols(stem.with_suffix(".elf").read_bytes())
+    _, head, entries, _ = read_elf(stem.with_suffix(".elf"), 94)
+    entry = head[4]
+    names = {name: symbol[:2] for name, symbol in entries.items()}
     require(entry == struct.unpack_from("<I", binary, 4)[0] == names["call_start_cpu0"][0], "entry mismatch")
     require(names["request"] == (0x50001FF8, 8), "RTC request mailbox is not reserved")
     segments = app_segments(binary)

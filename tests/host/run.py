@@ -30,6 +30,9 @@ import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parents[1]
+sys.path.insert(0, str(REPO / "tools"))
+from check_ch32 import check_startup
+from updater_generator_test import check_arm as check_arm_capsules, check_ch32 as check_ch32_capsules
 TOOL = REPO / "tools" / "boot_test.py"
 AES_KEY = "00112233445566778899aabbccddeeff"
 TARGET_ID = "0x47343331"
@@ -52,6 +55,17 @@ def must(cmd: list, **kwargs) -> subprocess.CompletedProcess:
     if r.returncode != 0:
         sys.exit(f"command failed: {' '.join(map(str, cmd))}\n{r.stdout}{r.stderr}")
     return r
+
+
+def run_updater_test(cc, out, stem, source, label, flags=(), optimize="-O2"):
+    exe = out / (stem + ".exe" if os.name == "nt" else stem)
+    must([cc, "-std=c11", optimize, "-Wall", "-Wextra", "-Werror", *flags,
+          f"-I{REPO}", f"-I{REPO / 'include'}", HERE / source,
+          REPO / "targets/common/boot_updater.c", REPO / "src/boot_protocol.c",
+          REPO / "src/boot_crypto.c", "-o", exe])
+    result = run([exe])
+    (out / "logs" / (stem + ".log")).write_text(result.stdout + result.stderr)
+    check(label, result.returncode == 0 and "ALL PASS" in result.stdout)
 
 
 def make_fixtures(fx: pathlib.Path) -> None:
@@ -305,44 +319,29 @@ def main() -> int:
           r.returncode == 0 and "ALL PASS" in r.stdout)
 
     # Source fixtures exercise the guard; both real adapted files are checked in CI.
-    import runpy
-    startup_check = runpy.run_path(str(REPO / "tools/check_ch32.py"))["check_startup"]
     good_startup = "handle_reset:\nli t0, 0x1888\ncsrw mstatus, t0\njal SystemInit\nmret\n"
-    startup_check(good_startup)
+    check_startup(good_startup)
     guard_ok = True
     for bad in (good_startup.replace("0x1888", "0x88"),
                 good_startup.replace("0x1888", "0x8088"),
                 good_startup.replace("jal SystemInit\nmret", "mret\ncsrw mstatus, t0"),
                 good_startup.replace("mret", "nop")):
         try:
-            startup_check(bad)
+            check_startup(bad)
         except ValueError:
             continue
         guard_ok = False
     check("CH32 startup requires mstatus=0x1888 before mret (host fixtures)", guard_ok)
 
-    updater_test = out / ("boot_updater_test.exe" if os.name == "nt" else "boot_updater_test")
-    must([args.cc, "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", f"-I{REPO}", f"-I{REPO / 'include'}",
-          HERE / "boot_updater_test.c", REPO / "targets/common/boot_updater.c",
-          REPO / "src/boot_protocol.c", REPO / "src/boot_crypto.c", "-o", updater_test])
-    r = run([updater_test])
-    (logs / "boot_updater_test.log").write_text(r.stdout + r.stderr)
-    check("Shared boot updater (default/strict, D6 classifier, E339, 102 interruptions, reset/halt)",
-          r.returncode == 0 and "ALL PASS" in r.stdout)
-    runpy.run_path(str(HERE / "updater_generator_test.py"))["run"](REPO, out / "updater-generator")
+    run_updater_test(args.cc, out, "boot_updater_test", "boot_updater_test.c",
+                     "Shared boot updater (default/strict, D6 classifier, E339, 102 interruptions, reset/halt)",
+                     optimize="-O1")
+    check_ch32_capsules(out / "updater-generator")
     check("Updater capsule generator (default/strict, D6 classifier, ELF/BIN and IDs)", True)
-
     for target, flags in (("AT32", ["-DTEST_AT32"]), ("H503", [])):
-        exe = out / (f"arm_updater_{target}.exe" if os.name == "nt" else f"arm_updater_{target}")
-        must([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", *flags,
-              f"-I{REPO}", f"-I{REPO / 'include'}", HERE / "arm_updater_test.c",
-              REPO / "targets/common/boot_updater.c", REPO / "src/boot_protocol.c",
-              REPO / "src/boot_crypto.c", "-o", exe])
-        result = run([exe])
-        (logs / f"arm_updater_{target}.log").write_text(result.stdout + result.stderr)
-        check(f"{target} updater (word/quadword units, ECC, metadata, reset/halt, interruptions)",
-              result.returncode == 0 and "ALL PASS" in result.stdout)
-    runpy.run_path(str(HERE / "arm_updater_generator_test.py"))["run"](REPO, out / "arm-updater-generator")
+        run_updater_test(args.cc, out, f"arm_updater_{target}", "arm_updater_test.c",
+                         f"{target} updater (word/quadword units, ECC, metadata, reset/halt, interruptions)", flags)
+    check_arm_capsules(out / "arm-updater-generator")
     check("Arm updater capsules (ELF/BIN, variants, layouts, default/strict)", True)
     for target, flags in (
         ("G431", ["-DAFFINE_UPDATER_G431", "-DAFFINE_UPDATER_GUARD_FIRST"]),
@@ -352,15 +351,8 @@ def main() -> int:
         ("ESP32-S3", ["-DTEST_ESP32S3"]),
     ):
         stem = "platform_updater_" + target.lower().replace(" ", "_")
-        exe = out / (stem + ".exe" if os.name == "nt" else stem)
-        must([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", *flags,
-              f"-I{REPO}", f"-I{REPO / 'include'}", HERE / "platform_updater_test.c",
-              REPO / "targets/common/boot_updater.c", REPO / "src/boot_protocol.c",
-              REPO / "src/boot_crypto.c", "-o", exe])
-        result = run([exe])
-        (logs / (stem + ".log")).write_text(result.stdout + result.stderr)
-        check(f"{target} updater (flash units, identity, order and interruption boundaries)",
-              result.returncode == 0 and "ALL PASS" in result.stdout)
+        run_updater_test(args.cc, out, stem, "platform_updater_test.c",
+                         f"{target} updater (flash units, identity, order and interruption boundaries)", flags)
 
     r = run([bins["core_test"], fx], timeout=600)
     (logs / "core_test.log").write_text(r.stdout + r.stderr)
