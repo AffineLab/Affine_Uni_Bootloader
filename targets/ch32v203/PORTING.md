@@ -5,7 +5,7 @@ board (results at the end). Identities remain proposals for release. It uses
 external `openwch/ch32v20x` commit
 `b375bbbc7dfe8642d6fb7c17e6d3207ee1c3c9c1`; the SDK remains read-only.
 CMake requires this Git commit, rejects tracked changes, checks required files,
-and fails if an expected SDK adaptation no longer matches.
+and requires the expected SDK adaptation inputs.
 `tools/fetch_ch32_sdk.sh <build-directory>/ch32-sdk` provides a SHA-pinned fetch.
 
 ## Build
@@ -34,10 +34,8 @@ LTO and `-msmall-data-limit=0`. Link with `-march=rv32imc -mabi=ilp32
 -nostdlib -lgcc`: xPack has no rv32imac/ilp32 newlib multilib. The only library
 is the rv32imc/ilp32 **libgcc**, an ISA subset supported by V4B; the map confirms
 this selection. There is no newlib, heap, syscall or CRT dependency.
-`runtime.c` supplies memcpy/memset/memcmp/memmove and is compiled without LTO so
-late compiler-generated memory operations resolve. No system-wide install is
-needed. CI pins the Linux xPack archive version and checks its release `.sha`
-with `sha256sum --check`; that Linux download/workflow was not run locally.
+`targets/common/freestanding_memory.c` is built without LTO so late compiler-generated
+memory operations resolve. CI checks the pinned xPack release archive's SHA-256.
 
 ## SDK evidence
 
@@ -51,7 +49,7 @@ from Affine policy or assumptions; none is a hardware measurement.
 | 64 KiB flash, 20 KiB SRAM, SRAM base `0x20000000` | C8 MEMORY block in `EVT/EXAM/SRC/Ld/Link.ld`. The tested WeAct board is a C8T6; no other package pinout is inferred. |
 | Execution at the zero alias; flash read/program/erase through `0x08000000` | `EVT/EXAM/SRC/Ld/Link.ld` links at `0x00000000`. `EVT/EXAM/IAP/USB_UART/CH32V20x_APP/Ld/Link.ld` links the app at `0x00005000`; IAP `User/ch32v20x_it.c` branches with `li a6, 0x5000; jr a6`; IAP `User/iap.h` uses `FLASH_Base=0x08005000` for flash access. This port follows that separation with a 24 KiB offset. |
 | Standard erase **4 KiB**; program full app pages fast (256 bytes), partial pages and metadata as **16-bit halfwords** | `EVT/EXAM/SRC/Peripheral/src/ch32v20x_flash.c`: FLASH_ErasePage, FLASH_ProgramPage_Fast and FLASH_ProgramHalfWord. The adapter keeps the standard erase, preflights all halfwords and masks/restores IRQs per page/halfword operation. |
-| A standard-erased sector can be fast-programmed, mixing full pages and standard tails | `EVT/EXAM/BLE/BackupUpgrade_IAP/APP/peripheral_main.c`: jump_APP calls FLASH_ErasePage per 4096 bytes, then 16 FLASH_ProgramPage_Fast calls. `EVT/EXAM/ETH/ETH_IAP/User/IAP_Task.c`: IAP_EEPROM_ERASE_44k uses standard erase; IAP_EEPROM_WRITE uses fast pages followed by FLASH_ProgramHalfWord for the tail. Both modes use the shared CH32V20x driver without a D6-specific restriction on these operations. This is SDK source evidence; the new mixed path has not yet been timed on this C8. |
+| A standard-erased sector can be fast-programmed, mixing full pages and standard tails | `EVT/EXAM/BLE/BackupUpgrade_IAP/APP/peripheral_main.c`: jump_APP calls FLASH_ErasePage per 4096 bytes, then 16 FLASH_ProgramPage_Fast calls. `EVT/EXAM/ETH/ETH_IAP/User/IAP_Task.c`: IAP_EEPROM_ERASE_44k uses standard erase; IAP_EEPROM_WRITE uses fast pages followed by FLASH_ProgramHalfWord for the tail. Both modes use the shared CH32V20x driver without a D6-specific restriction on these operations. This is SDK source evidence; the mixed path timing on C8 is unmeasured. |
 | Unlock only MODEKEYR with `0x45670123`, `0xCDEF89AB`; set FLOCK (`0x8000`) after each fast page | Driver FLASH_Unlock_Fast / FLASH_ROM_WRITE show separate KEYR and MODEKEYR sequences. The core already calls FLASH_Unlock, so the port writes only MODEKEYR and uses FLASH_Lock_Fast afterwards. It does not call FLASH_ROM_WRITE, repeat KEYR or set normal LOCK inside the page operation. Re-keying an already-unlocked KEYR is not assumed safe. |
 | Check PGERR (`0x04`) and WRPRTERR (`0x10`) as well as FLASH_GetStatus and full-page readback | `EVT/EXAM/SRC/Peripheral/inc/ch32v20x.h` defines FLASH_STATR_PGERR; the driver's FLASH_GetStatus tests only BSY/WRPRTERR. The adapter clears these W1C flags before each page, tests them after the void-returning fast helper, always closes fast mode and checks all 64 readback words. |
 | Two independent **4 KiB metadata copies**, at `0x0800E000` and `0x0800F000` | Affine layout choice using the standard erase unit. Each has metadata at offset 0 and security state at `0x200`, satisfying `include/boot_image.h`; a fast 256-byte unit would not contain this record/state. |
@@ -144,7 +142,7 @@ return to U mode after initialization. GCC USB interrupt handlers already use
 the Machine interrupt ABI; the SDK CSR 0x800 masking helpers do not change
 privilege mode. PFIC/SysTick access and the final mtvec write remain direct.
 
-`tools/check_ch32.py` now requires one `li t0, 0x1888; csrw mstatus, t0` sequence
+`tools/check_ch32.py` requires one `li t0, 0x1888; csrw mstatus, t0` sequence
 in adapted `ch32-sdk-adapted/startup.S`, before mret. It fails closed for missing,
 duplicate or changed sequences. Both build variants run this check in CI;
 positive/negative host fixtures reject `0x88`, another wrong value, duplicate
@@ -250,7 +248,7 @@ of linked option/protection functions. Linker assertions also enforce the
 
 ## Bootloader updater
 
-`ch32v203_bl_updater_${AFFINE_BOOT_CH32_USB}` (`targets/ch32v203_blupdater`,
+`ch32v203_bl_updater_${AFFINE_BOOT_CH32_USB}` (`targets/ch32v203/blupdater`,
 engine in `targets/common/boot_updater.c`) is an ordinary application. It is
 flashed into the app slot through the existing bootloader, carries the new
 bootloader as a capsule in its own flash, and rewrites `0x08000000`-`0x08005FFF`.

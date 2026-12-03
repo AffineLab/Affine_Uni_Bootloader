@@ -165,7 +165,7 @@ validated on hardware for these updater apps.
 | 2 KiB xC erase sectors; erased halfword FFFF | SDK `project/at_start_f405/examples/flash/flash_write_read/src/flash.c:32-36,104-108` |
 | Normal unlock, sector erase and word program sequences | SDK `libraries/drivers/src/at32f402_405_flash.c:150-185,272-285` |
 | USB IRQ numbers and default aliases | SDK `libraries/cmsis/cm4/device_support/at32f402_405.h:262,271`; `startup/gcc/startup_at32f402_405.s:437-465` relative to that device directory |
-| SRAM busy code, blank/readback checks, watchdog reload | `targets/at32f405_blupdater/flash.c`; `targets/common/boot_updater_arm_startup.c` |
+| SRAM busy code, blank/readback checks, watchdog reload | `targets/at32f405/blupdater/flash.c`, `targets/common/boot_updater_arm_startup.c` |
 | Entry-first invalidation / entry-last publication | `targets/common/boot_updater.c:123-157` |
 
 ### Updater board checks

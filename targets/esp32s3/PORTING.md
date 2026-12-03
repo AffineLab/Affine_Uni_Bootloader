@@ -287,13 +287,7 @@ generated test RSA/AES key; the release agent was checked afterwards.
 | Full 4 MiB slot | BEGIN 6.0 s over blank sectors, 28.0 s over written ones; 4 MiB transfer 70 s (about 60 KB/s) |
 | Release build | Single CDC interface, no test hooks: device-info, unsigned flash and run, auto-boot as above |
 
-Found and fixed on the board: an erase of the image's last, partial unit was
-refused (now whole sectors); the agent slept a 10 ms tick between frames (now
-blocks on the RX buffer: 12.9 s to 3.9 s for the test app); the agent project
-ignored `-D SDKCONFIG_DEFAULTS`.
-
-Not verified: the CI job (`tools/ci_esp32s3.sh` on `espressif/idf:v6.1.1`) has
-not run yet; the dual-cable UART log path was not exercised on this board.
+The dual-cable UART log path remains untested on the board.
 
 ## Factory bootloader updater
 

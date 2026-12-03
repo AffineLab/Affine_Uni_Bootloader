@@ -83,7 +83,7 @@ watchdog timing and interrupted-write recovery remain unverified.
 | Configured 64 KiB banks / sector mapping | `targets/stm32h503/boot_platform_stm32h503.c:17-39`; vendored `third_party/stm32cube_h5/Drivers/CMSIS/Device/ST/STM32H5xx/Include/stm32h503xx.h:5398-5402` |
 | Normal flash unlock, busy flags, quadword stores | Vendored HAL `Src/stm32h5xx_hal_flash.c:565-582,744-862` under `third_party/stm32cube_h5/Drivers/STM32H5xx_HAL_Driver` |
 | Sector number / bank selection | Same HAL tree, `Src/stm32h5xx_hal_flash_ex.c:992-1022` |
-| ECCD NMI handling | `targets/stm32h503/boot_platform_stm32h503.c:110-130`; new `targets/stm32h503_blupdater/flash.c:17-37` |
+| ECCD NMI handling | `targets/stm32h503/boot_platform_stm32h503.c:110-130`, `targets/stm32h503/blupdater/flash.c:17-37` |
 | SRAM copy, vector installation and flash-busy closure | `targets/common/boot_updater_arm_startup.c`; `tools/check_stm32h503_updater.py` and `tools/check_arm_updater.py` |
 
 ## Updater board checks
