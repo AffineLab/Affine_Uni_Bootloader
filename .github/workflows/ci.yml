@@ -78,6 +78,11 @@ jobs:
             build-ci/stm32g431/bootloader_stm32g431.bin
             build-ci/stm32f072/bootloader_stm32f072.bin
             build-ci/stm32h503/bootloader_stm32h503.bin
+            build-ci/stm32h503/stm32h503_bl_updater.bin
+            build-ci/stm32h503-keychip/stm32h503_bl_updater_keychip.bin
+            build-ci/stm32h503-keychip/bootloader_stm32h503.bin
+            build-ci/at32f405-otgfs1/at32f405_bl_updater_otgfs1.bin
+            build-ci/at32f405-otghs/at32f405_bl_updater_otghs.bin
             build-ci/ch32v203-usbd/ch32v203_bl_updater_usbd.bin
             build-ci/ch32v203-usbfs/ch32v203_bl_updater_usbfs.bin
             build-ci/ch32v203-usbd/bootloader_ch32v203.bin
@@ -105,7 +110,17 @@ jobs:
             build-ci/stm32f072/bootloader_stm32f072.elf
             build-ci/stm32f072/bootloader_stm32f072.map
             build-ci/stm32h503/bootloader_stm32h503.elf
+            build-ci/stm32h503/stm32h503_bl_updater.elf
+            build-ci/stm32h503-keychip/stm32h503_bl_updater_keychip.elf
+            build-ci/stm32h503-keychip/bootloader_stm32h503.elf
+            build-ci/at32f405-otgfs1/at32f405_bl_updater_otgfs1.elf
+            build-ci/at32f405-otghs/at32f405_bl_updater_otghs.elf
             build-ci/stm32h503/bootloader_stm32h503.map
+            build-ci/stm32h503/stm32h503_bl_updater.map
+            build-ci/stm32h503-keychip/stm32h503_bl_updater_keychip.map
+            build-ci/stm32h503-keychip/bootloader_stm32h503.map
+            build-ci/at32f405-otgfs1/at32f405_bl_updater_otgfs1.map
+            build-ci/at32f405-otghs/at32f405_bl_updater_otghs.map
             build-ci/ch32v203-usbd/ch32v203_bl_updater_usbd.elf
             build-ci/ch32v203-usbd/ch32v203_bl_updater_usbd.map
             build-ci/ch32v203-usbfs/ch32v203_bl_updater_usbfs.elf

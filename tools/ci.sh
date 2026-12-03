@@ -159,6 +159,17 @@ check_size STM32F072-UART "${BUILD_ROOT}/stm32f072-uart/bootloader_stm32f072.bin
 check_size STM32F072-DUAL "${BUILD_ROOT}/stm32f072-dual/bootloader_stm32f072.bin"
 check_size STM32G431 "${BUILD_ROOT}/stm32g431/bootloader_stm32g431.bin"
 check_size STM32H503 "${BUILD_ROOT}/stm32h503/bootloader_stm32h503.bin"
+ninja -C "${BUILD_ROOT}/stm32h503" stm32h503_bl_updater
+check_size H503-updater "${BUILD_ROOT}/stm32h503/stm32h503_bl_updater.bin" 90112 81920
+python3 tools/check_stm32h503_updater.py "${BUILD_ROOT}/stm32h503" linnea
+
+cmake -S . -B "${BUILD_ROOT}/stm32h503-keychip" -G Ninja \
+    -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/arm-none-eabi-gcc.cmake \
+    -DAFFINE_BUILD_STM32H503=ON -DAFFINE_BOOT_STM32H503_KEYCHIP_LAYOUT=ON
+ninja -C "${BUILD_ROOT}/stm32h503-keychip" stm32h503_bl_updater_keychip
+check_size H503-Keychip "${BUILD_ROOT}/stm32h503-keychip/bootloader_stm32h503.bin"
+check_size H503-Keychip-updater "${BUILD_ROOT}/stm32h503-keychip/stm32h503_bl_updater_keychip.bin" 40960 38912
+python3 tools/check_stm32h503_updater.py "${BUILD_ROOT}/stm32h503-keychip" keychip
 
 for usb in otgfs1 otghs; do
     cmake -S . -B "${BUILD_ROOT}/at32f405-${usb}" -G Ninja \
@@ -167,6 +178,9 @@ for usb in otgfs1 otghs; do
         "-DAFFINE_AT32_SDK_DIR=${AFFINE_AT32_SDK_DIR}"
     ninja -C "${BUILD_ROOT}/at32f405-${usb}" bootloader_at32f405
     check_size "AT32F405-${usb}" "${BUILD_ROOT}/at32f405-${usb}/bootloader_at32f405.bin"
+    ninja -C "${BUILD_ROOT}/at32f405-${usb}" "at32f405_bl_updater_${usb}"
+    check_size "AT32-updater-${usb}" "${BUILD_ROOT}/at32f405-${usb}/at32f405_bl_updater_${usb}.bin" 233472 221184
+    python3 tools/check_at32f405_updater.py "${BUILD_ROOT}/at32f405-${usb}" "${usb}"
 done
 
 for usb in usbd usbfs; do
