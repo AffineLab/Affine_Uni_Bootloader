@@ -16,8 +16,8 @@ A USB CDC bootloader for Affine boards, with 24 KiB STM32/AT32/CH32 and 32 KiB R
 
 The bootloader occupies `0x08000000`-`0x08005FFF` on STM32/AT32/CH32 and `0x10000000`-`0x10007FFF` on RP2350; USB VID is `0xAFF1` (proposed for RP2350). Target, board and layout IDs are in [include/boot_target_ids.h](include/boot_target_ids.h). `targets/stm32f401` is a memory layout template and `targets/stub` a minimal platform for bring-up.
 
-- **STM32G431**: `0x0801D000`-`0x0801DFFF` is the application's settings page (Mai_stm32) and is never erased. The first flash page holds a boot guard that starts the ST ROM DFU loader if the rest of the bootloader is incomplete; `g431_bl_updater` replaces the bootloader in the field from an application.
-- **STM32F072**: Cortex-M0 has no VTOR, so the bootloader copies the application vectors to SRAM and remaps it: applications must start their RAM at `0x200000C0`. Monica Lite R1 builds have the same boot guard.
+- **STM32G431** — `g431_bl_updater` streams the new bootloader, installs the first-page guard first, and leaves the settings page at `0x0801D000` intact. The guard starts ST system DFU if the body is incomplete. [G431 port notes](targets/stm32g431/PORTING.md)
+- **STM32F072** — `stm32f072_bl_updater_<board>_<transport>` covers both Monica boards and all three transports. Applications reserve the SRAM vector area below `0x200000C0`. Lite updaters require the whole recovery page to match before rewriting the body. [F072 port notes](targets/stm32f072/PORTING.md)
 - **STM32H503**: `-DAFFINE_BOOT_STM32H503_KEYCHIP_LAYOUT=ON` limits the slot to 40 KiB (`0x08006000`-`0x0800FFFF`) for Keychip. The `stm32h503_bl_updater` and `_keychip` apps replace the bootloader through the existing app-update path; see [updater notes](targets/stm32h503/PORTING.md).
 
 ## Building
@@ -40,7 +40,11 @@ ninja -C build-g431 bootloader_stm32g431 g431_bl_updater
 | `AFFINE_BOOT_KEYCHIP_PRODUCTION_POLICY` | H503 Keychip: signed, anti-rollback updates only; requires `AFFINE_BOOT_KEYS_HEADER` |
 | `AFFINE_G431_BL_UPDATER_IMAGE` | a stamped bootloader `.bin` for `g431_bl_updater` to carry instead of this build's |
 
-`tools/release.sh` builds the release set into `dist/release/`.
+`tools/release.sh` builds the bootloaders and updater applications into
+`dist/release/` using the pinned SDKs and toolchains used by CI. For the
+ESP32-S3 set, activate ESP-IDF v6.1.1 or set `AFFINE_ESP32S3_BUILD_ROOT`
+to the `esp32s3` output directory from `tools/ci_esp32s3.sh`. The factory
+flash recipe and files are also available together in `esp32s3_factory.zip`.
 
 CH32V203 uses the RISC-V toolchain in a separate build directory:
 
@@ -61,9 +65,15 @@ Use `usbfs` in a second directory for the other peripheral. It needs xPack riscv
 - USBD is tested on a WeAct CH32V203C8T6 board; USBFS is untested.
 - `ch32v203_bl_updater_usbd` / `_usbfs` (same build directory, built explicitly) is an application that replaces the bootloader in the field, flashed through the existing bootloader; it needs no BOOT0 press. It refuses a mismatched target, board, layout or USB variant before erasing and returns to the bootloader.
 
-ESP32-S3 is not a bootloader port: the stock ESP-IDF second-stage bootloader stays, and the Uni core runs as the `factory` application (an OTA agent) that writes `ota_0` and selects it with `esp_ota_set_boot_partition`. The addresses it reports are its own cache mapping of the partitions, not flash offsets. Build it with ESP-IDF v6.1.1 (`idf.py -C targets/esp32s3/agent build`); see [ESP32-S3 port notes](targets/esp32s3/PORTING.md) for the partition map, the application contract (`affine_esp_enter_bootloader()`, `esp_ota_mark_app_valid_cancel_rollback()`), recovery and board results. It never enables secure boot, flash encryption or eFuse anti-rollback. It is not yet in `tools/release.sh`.
+ESP32-S3 keeps the stock IDF second stage and runs Uni in `factory`.
+`affine_esp32s3_bl_updater.bin` runs in `ota_0` and replaces the factory
+application. Build with ESP-IDF v6.1.1. [ESP32-S3 port notes](targets/esp32s3/PORTING.md)
 
-RP2350 is a standalone secure Arm project: `cmake -S targets/rp2350 -B build-rp2350 -G Ninja -DCMAKE_BUILD_TYPE=MinSizeRel -DPICO_SDK_PATH=<sdk> `-Dpicotool_DIR=<installed-package>`, then `cmake --build build-rp2350`; add `-DAFFINE_RP2350_BOARD=rp2354` for RP2354. It includes an offset test app by default (`AFFINE_RP2350_BUILD_TEST_APP=OFF` disables it). See [RP2350 port notes](targets/rp2350/PORTING.md) for the pinned tools, app contract, watchdog request, E10 UF2 block and board results. This target is not yet in `tools/release.sh`.
+RP2350 uses the standalone project in `targets/rp2350` with Pico SDK and
+picotool 2.3.1. Build `rp2350_bl_updater_pico2` or
+`rp2350_bl_updater_rp2354` explicitly in the matching board's build directory.
+The updater leaves the E10 sector reserved and uses watchdog scratch 0
+to request bootloader re-entry. [RP2350 port notes](targets/rp2350/PORTING.md)
 
 - **AT32F405 bootloader updater**: build `at32f405_bl_updater_otgfs1` or `_otghs` explicitly in the matching bootloader build directory. Flash it as an application; it checks IDs and the running USB variant, replaces the boot region and resets into the bootloader. See [target notes](targets/at32f405/PORTING.md#bootloader-updater). Interrupted rewrites on AT32/H503 may require BOOT0 plus the vendor ROM loader.
 

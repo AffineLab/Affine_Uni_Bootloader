@@ -139,3 +139,36 @@ Not tested: RP2354 silicon (its flash's repeated partial-page programming, A2
 E10 behaviour), A2 silicon at all, cold power cycle and power loss during
 erase/program/commit, RUN-pin reset, USB suspend, signed images near the 8 s
 watchdog. Host fakes cover port code but not SDK drivers or MMIO.
+
+## Bootloader updater
+
+Build `rp2350_bl_updater_pico2` or `rp2350_bl_updater_rp2354` explicitly in
+the corresponding Pico SDK build. Install its BIN through Uni at
+`0x10008000`. Metadata binds the board and layout. Optional strict mode
+fingerprints the BIN/ELF pair supplied in `AFFINE_RP2350_UPDATER_CURRENT_BIN`
+and `AFFINE_RP2350_UPDATER_CURRENT_ELF`. A recognizable entry has a Thumb
+reset vector, an SRAM stack and an IMAGE_DEF in the first 4 KiB.
+
+The physical boot region is 32 KiB. The updater writes only its first
+28 KiB, leaving the sector containing the E10 block at `0x10007F00` alone.
+The packaged UF2 uses the same relocated absolute block. Erase is by 4 KiB
+sector, and program is by 256-byte SRAM-buffered page. Core 1 stays unused
+and interrupts stay masked while the SDK exits XIP, calls ROM flash
+primitives, flushes the cache, and restores XIP. See
+`pico-sdk/src/rp2_common/hardware_flash/flash.c:214-268` and
+`targets/rp2350/board_config.h:5-16`. On success or an already-current
+region the updater writes the request to watchdog scratch 0 and reboots.
+
+If flash scanning finds no bootable image, the stock Boot ROM proceeds
+to BOOTSEL with the selected interface enabled. A torn image can still
+look bootable to ROM, so confirm manual BOOTSEL on each board before testing
+cuts. See [RP2350 Boot ROM source](https://github.com/raspberrypi/pico-bootrom-rp2350/blob/master/src/main/arm/varm_boot_path.c#L860-L914).
+
+For each board, verify manual BOOTSEL with its matching bootloader UF2.
+Install the matching updater twice, then install a different compatible
+build and restore. Check scratch re-entry, the reserved sector and metadata.
+Test the other board, damaged capsule or strict-reference mismatch before
+erase. Cut power in body erase/program and while entry is being published.
+Expect BOOTSEL if ROM rejects the flash image and use manual BOOTSEL if it
+does not. XIP timing, watchdog margin, E10 and actual RP2354 flash behavior
+need board validation.

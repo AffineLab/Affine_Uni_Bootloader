@@ -27,8 +27,9 @@ Keep `managed_components` ignored. The initial agent dependency fetch needs
 registry access; subsequent builds can use the verified local managed sources.
 The test app has **no managed dependencies and no TinyUSB dependency**.
 
-`tools/ci_esp32s3.sh` sources `$IDF_PATH/export.sh` on Linux, builds both
-projects, prints IDF sizes and exact BIN lengths, rejects partition overflow,
+`tools/ci_esp32s3.sh` sources `$IDF_PATH/export.sh` on Linux, builds the
+factory firmware, updater and test app under `build-ci/esp32s3`, prints IDF
+sizes and exact BIN lengths, rejects partition overflow,
 and packages the real test-app BIN in three offline manifest smoke checks
 (signed; signed with Uni rollback; signed/encrypted with Uni rollback).
 Those checks generate an ephemeral RSA key; they do not validate the device's
@@ -293,4 +294,46 @@ ignored `-D SDKCONFIG_DEFAULTS`.
 
 Not verified: the CI job (`tools/ci_esp32s3.sh` on `espressif/idf:v6.1.1`) has
 not run yet; the dual-cable UART log path was not exercised on this board.
+
+## Factory bootloader updater
+
+`affine_esp32s3_bl_updater.bin` is an ESP-IDF application for `ota_0`.
+Build it with `tools/ci_esp32s3.sh` in IDF v6.1.1, or build
+`targets/esp32s3/blupdater` with `AFFINE_ESP32S3_AGENT_BIN` pointing to the
+matching factory BIN. Use the updater's application BIN through Uni.
+The IDF flash recipe from the updater build points an application BIN at
+the factory offset and is unsuitable for installing this updater.
+
+The shared engine verifies capsule CRC and SHA-256. The updater checks
+the installed partition geometry, old factory project's identity, and the
+committed Uni metadata against the complete running OTA application CRC.
+It checks the embedded image with IDF at a 64 KiB-aligned physical offset.
+Writes target the factory partition only, with 4 KiB erase and 256-byte
+buffered programming. The stock driver keeps cache-off functions in IRAM.
+The partition table, second stage and all other payload partitions stay
+outside the flash write interval. IDF's normal boot-selection operations
+update otadata and leave the security configuration alone.
+
+| Interruption point | Next reset with stock IDF rollback |
+| --- | --- |
+| Before confirming `ota_0` | A pending image is marked aborted and the complete old factory can boot. |
+| Confirmed `ota_0`, before or during factory rewrite | `ota_0` stays selected and valid. A restarted updater can resume over the damaged factory using the same committed metadata. |
+| Factory readback and IDF verification complete, before selection | The updater can restart and take its already-current path. |
+| During or after factory selection | The complete new factory can boot if otadata is now empty. Any surviving valid OTA selection can still launch the updater. The RTC request keeps factory available after a normal software restart. |
+
+See `bootloader_support/src/bootloader_utility.c:375-466,575-615`
+for boot selection and fallbacks, `app_update/esp_ota_ops.c:1189-1225`
+for confirmation, and `esp_image_format.c:901-911` for mapped-segment
+alignment. A flash failure after mutation leaves the validated OTA
+selection in place. If neither application is bootable, use the board's
+UART0 ROM download mode with esptool and the matching factory set, using
+the shipped `flasher_args.json`.
+
+First verify UART0 recovery and a same-version install, then a real factory
+update and restore. Confirm that the 4 MiB OTA slot survives. Exercise
+wrong IDs, corrupt capsule and interruption before confirmation, after
+confirmation, during each factory phase and during the final selection.
+The expected recovery paths are listed above. Cache coherency, flash
+write failure behavior, watchdog margin and rollback transitions after
+physical power loss require board checks.
 
