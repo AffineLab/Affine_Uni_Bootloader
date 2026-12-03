@@ -13,46 +13,19 @@ case "${1:-}" in
     *) echo "Usage: tools/ci.sh [--build-only]" >&2; exit 2 ;;
 esac
 
-cmake_configure_build() {
-    local target_name="$1"
-    local build_dir="$2"
-    local cmake_flag="$3"
-    local ninja_target="$4"
+source tools/ci-common.sh
 
+cmake_arm_build() {
+    local build_dir="$1" target="$2"
+    shift 2
     cmake -S . -B "${build_dir}" -G Ninja \
-        -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/arm-none-eabi-gcc.cmake \
-        "${cmake_flag}=ON"
-    ninja -C "${build_dir}" "${ninja_target}"
-}
-
-check_size() {
-    local target_name="$1"
-    local path="$2"
-    local limit="${3:-${BOOTLOADER_SIZE_LIMIT}}"
-    local warn="${4:-${BOOTLOADER_SIZE_WARN}}"
-    local size
-
-    size="$(stat -c '%s' "${path}")"
-    echo "${target_name} size: ${size} bytes"
-
-    if [ "${size}" -gt "${limit}" ]; then
-        echo "${target_name} exceeds ${limit} byte bootloader limit" >&2
-        return 1
-    fi
-
-    if [ "${size}" -gt "${warn}" ]; then
-        echo "${target_name} is above warning threshold ${warn} bytes" >&2
-    fi
+        -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/arm-none-eabi-gcc.cmake "$@"
+    ninja -C "${build_dir}" "${target}"
 }
 
 run_manifest_smoke() {
-    local fixture_dir="${BUILD_ROOT}/fixtures"
-    local smoke_dir="${BUILD_ROOT}/manifest-smoke"
-    local key_path="${smoke_dir}/manifest-test-rsa.pem"
-    local image_path="${fixture_dir}/sample-app.bin"
-
-    mkdir -p "${fixture_dir}" "${smoke_dir}"
-
+    local image_path="${BUILD_ROOT}/fixtures/sample-app.bin"
+    mkdir -p "${BUILD_ROOT}/fixtures"
     python3 - "${image_path}" <<'PY'
 import pathlib
 import sys
@@ -63,30 +36,7 @@ image[0:8] = bytes.fromhex("0080002009600008")
 path.write_bytes(image)
 PY
 
-    openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 \
-        -out "${key_path}" >/dev/null 2>&1
-
-    python3 tools/boot_test.py COM0 flash "${image_path}" \
-        --dry-run \
-        --target-id 0x47343331 \
-        --manifest-key "${key_path}" \
-        --manifest-out "${smoke_dir}/signed.manifest"
-
-    python3 tools/boot_test.py COM0 flash "${image_path}" \
-        --dry-run \
-        --target-id 0x47343331 \
-        --manifest-key "${key_path}" \
-        --anti-rollback \
-        --manifest-out "${smoke_dir}/signed-anti-rollback.manifest"
-
-    python3 tools/boot_test.py COM0 flash "${image_path}" \
-        --dry-run \
-        --target-id 0x47343331 \
-        --manifest-key "${key_path}" \
-        --encrypted \
-        --anti-rollback \
-        --manifest-nonce 000102030405060708090A0B0C0D0E0F \
-        --manifest-out "${smoke_dir}/signed-encrypted-anti-rollback.manifest"
+    manifest_smoke "${image_path}" 0x47343331 "${BUILD_ROOT}/manifest-smoke"
 }
 
 # Start from an empty BUILD_ROOT, except for the SDK the workflow fetched there.
@@ -131,29 +81,13 @@ if [ "${build_only}" = 0 ]; then
     run_manifest_smoke
 fi
 
-cmake_configure_build \
-    STM32F072 \
-    "${BUILD_ROOT}/stm32f072" \
-    -DAFFINE_BUILD_STM32F072 \
-    bootloader_stm32f072
+cmake_arm_build "${BUILD_ROOT}/stm32f072" bootloader_stm32f072 -DAFFINE_BUILD_STM32F072=ON
+for transport in uart dual; do
+    cmake_arm_build "${BUILD_ROOT}/stm32f072-${transport}" bootloader_stm32f072 \
+        -DAFFINE_BUILD_STM32F072=ON "-DAFFINE_BOOT_TRANSPORT=${transport}"
+done
 
-# The same target over a USART instead of USB (AFFINE_BOOT_TRANSPORT=uart).
-cmake -S . -B "${BUILD_ROOT}/stm32f072-uart" -G Ninja \
-    -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/arm-none-eabi-gcc.cmake \
-    -DAFFINE_BUILD_STM32F072=ON -DAFFINE_BOOT_TRANSPORT=uart
-ninja -C "${BUILD_ROOT}/stm32f072-uart" bootloader_stm32f072
-
-# USB CDC and a USART at once (AFFINE_BOOT_TRANSPORT=dual).
-cmake -S . -B "${BUILD_ROOT}/stm32f072-dual" -G Ninja \
-    -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/arm-none-eabi-gcc.cmake \
-    -DAFFINE_BUILD_STM32F072=ON -DAFFINE_BOOT_TRANSPORT=dual
-ninja -C "${BUILD_ROOT}/stm32f072-dual" bootloader_stm32f072
-
-cmake_configure_build \
-    STM32G431 \
-    "${BUILD_ROOT}/stm32g431" \
-    -DAFFINE_BUILD_STM32G431 \
-    bootloader_stm32g431
+cmake_arm_build "${BUILD_ROOT}/stm32g431" bootloader_stm32g431 -DAFFINE_BUILD_STM32G431=ON
 # The updater embeds the stamped, guarded bootloader built above and refuses
 # an unstamped one, so building it also checks the stamping.
 ninja -C "${BUILD_ROOT}/stm32g431" g431_bl_updater
@@ -179,11 +113,7 @@ for transport in usb uart dual; do
     done
 done
 
-cmake_configure_build \
-    STM32H503 \
-    "${BUILD_ROOT}/stm32h503" \
-    -DAFFINE_BUILD_STM32H503 \
-    bootloader_stm32h503
+cmake_arm_build "${BUILD_ROOT}/stm32h503" bootloader_stm32h503 -DAFFINE_BUILD_STM32H503=ON
 
 check_size STM32F072 "${BUILD_ROOT}/stm32f072/bootloader_stm32f072.bin"
 check_size STM32F072-UART "${BUILD_ROOT}/stm32f072-uart/bootloader_stm32f072.bin"

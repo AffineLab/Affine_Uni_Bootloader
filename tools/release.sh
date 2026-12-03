@@ -23,23 +23,7 @@ bool_value() {
     esac
 }
 
-check_size() {
-    local label="$1"
-    local path="$2"
-    local size
-
-    size="$(stat -c '%s' "${path}")"
-    echo "${label} size: ${size} bytes"
-
-    if [ "${size}" -gt "${BOOTLOADER_SIZE_LIMIT}" ]; then
-        echo "${label} exceeds ${BOOTLOADER_SIZE_LIMIT} byte bootloader limit" >&2
-        return 1
-    fi
-
-    if [ "${size}" -gt "${BOOTLOADER_SIZE_WARN}" ]; then
-        echo "${label} is above warning threshold ${BOOTLOADER_SIZE_WARN} bytes" >&2
-    fi
-}
+source tools/ci-common.sh
 
 write_secret_file() {
     local value="$1"
@@ -123,9 +107,7 @@ build_target_variant() {
     cmake -S . -B "${build_dir}" "${cmake_args[@]}"
     ninja -C "${build_dir}" "${ninja_target}"
 
-    cp "${build_dir}/${ninja_target}.bin" "${DIST_DIR}/${output_base}.bin"
-    cp "${build_dir}/${ninja_target}.elf" "${DIST_DIR}/${output_base}.elf"
-    cp "${build_dir}/${ninja_target}.map" "${DIST_DIR}/${output_base}.map"
+    copy_firmware "${build_dir}" "${ninja_target}" "${output_base}" bin elf map
     check_size "${target}-${variant}" "${DIST_DIR}/${output_base}.bin"
 }
 
@@ -163,15 +145,16 @@ package_updaters() {
             copy_firmware "$dir" "$updater" "$updater" bin elf map
         done
     done
-    for variant in otgfs1 otghs; do
-        copy_firmware "$firmware/at32f405-$variant" bootloader_at32f405 "bootloader_at32f405_$variant" bin elf map
-        updater="at32f405_bl_updater_$variant"
-        copy_firmware "$firmware/at32f405-$variant" "$updater" "$updater" bin elf map
-    done
-    for variant in usbd usbfs; do
-        copy_firmware "$firmware/ch32v203-$variant" bootloader_ch32v203 "bootloader_ch32v203_$variant" bin elf map
-        updater="ch32v203_bl_updater_$variant"
-        copy_firmware "$firmware/ch32v203-$variant" "$updater" "$updater" bin elf map
+    local target
+    for target in at32f405 ch32v203; do
+        local variants=(otgfs1 otghs)
+        if [ "$target" = ch32v203 ]; then variants=(usbd usbfs); fi
+        for variant in "${variants[@]}"; do
+            dir="$firmware/$target-$variant"
+            copy_firmware "$dir" "bootloader_$target" "bootloader_${target}_$variant" bin elf map
+            updater="${target}_bl_updater_$variant"
+            copy_firmware "$dir" "$updater" "$updater" bin elf map
+        done
     done
     for board in pico2 rp2354; do
         copy_firmware "$firmware/rp2350-$board" bootloader_rp2350 "bootloader_rp2350_$board" bin uf2 elf
