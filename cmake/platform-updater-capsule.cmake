@@ -1,5 +1,5 @@
 function(affine_platform_updater_capsule name)
-    cmake_parse_arguments(PARSE_ARGV 1 capsule "" "TARGET;BOOT;BINARY;ELF;PREFIX;BOARD;TRANSPORT" "")
+    cmake_parse_arguments(PARSE_ARGV 1 capsule "" "TARGET;BOOT;BINARY;ELF;PREFIX;BOARD;TRANSPORT;VARIANT" "")
     set(root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/..")
     set(image_dir "${CMAKE_CURRENT_BINARY_DIR}/${name}-image")
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
@@ -11,14 +11,19 @@ function(affine_platform_updater_capsule name)
     if(capsule_BOOT)
         list(APPEND deps "${capsule_BOOT}")
     endif()
-    if(capsule_BOARD)
-        list(APPEND args --board "${capsule_BOARD}")
-    endif()
-    if(capsule_TRANSPORT)
-        list(APPEND args --transport "${capsule_TRANSPORT}")
-    endif()
+    foreach(option BOARD TRANSPORT VARIANT)
+        if(capsule_${option})
+            string(TOLOWER "${option}" flag)
+            list(APPEND args "--${flag}" "${capsule_${option}}")
+        endif()
+    endforeach()
     set(${capsule_PREFIX}_CURRENT_BIN "" CACHE FILEPATH "Optional strict bootloader reference BIN")
     set(${capsule_PREFIX}_CURRENT_ELF "" CACHE FILEPATH "ELF paired with the strict reference BIN")
+    if(capsule_VARIANT AND (${capsule_PREFIX}_CURRENT_BIN OR ${capsule_PREFIX}_CURRENT_ELF))
+        if(NOT ${capsule_PREFIX}_CURRENT_BIN OR NOT ${capsule_PREFIX}_CURRENT_ELF)
+            message(FATAL_ERROR "Supply both ${capsule_PREFIX}_CURRENT_BIN and _CURRENT_ELF")
+        endif()
+    endif()
     if(${capsule_PREFIX}_CURRENT_BIN)
         list(APPEND args --current-bin "${${capsule_PREFIX}_CURRENT_BIN}")
         list(APPEND deps "${${capsule_PREFIX}_CURRENT_BIN}")
@@ -29,9 +34,9 @@ function(affine_platform_updater_capsule name)
     endif()
     add_custom_command(
         OUTPUT "${image_dir}/updater_image.c" "${image_dir}/updater_image.h"
-        COMMAND Python3::Interpreter "${root}/tools/embed_platform_updater.py" ${args}
-        DEPENDS ${deps} "${root}/tools/embed_platform_updater.py"
-            "${root}/tools/embed_updater_image.py" "${root}/tools/patch_boot_guard.py"
+        COMMAND Python3::Interpreter "${root}/tools/embed_updater_image.py" ${args}
+        DEPENDS ${deps} "${root}/tools/embed_updater_image.py" "${root}/tools/elf32.py"
+            "${root}/tools/patch_boot_guard.py"
         VERBATIM)
     set(${name}_IMAGE_DIR "${image_dir}" PARENT_SCOPE)
 endfunction()

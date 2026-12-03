@@ -6,10 +6,10 @@
 #include "at32f402_405.h"
 #elif defined(AFFINE_UPDATER_F072)
 #include "stm32f0xx.h"
-#include "targets/stm32_blupdater/identity.h"
+#include "blupdater/stm32_identity.h"
 #elif defined(AFFINE_UPDATER_G431)
 #include "stm32g4xx.h"
-#include "targets/stm32_blupdater/identity.h"
+#include "blupdater/stm32_identity.h"
 #else
 #include "stm32h5xx.h"
 #endif

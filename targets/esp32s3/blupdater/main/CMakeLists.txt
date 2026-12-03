@@ -11,9 +11,9 @@ endif()
 set(image "${CMAKE_CURRENT_BINARY_DIR}/updater-image")
 target_include_directories(${COMPONENT_LIB} PRIVATE "${image}")
 add_custom_command(OUTPUT "${image}/updater_image.c" "${image}/updater_image.h"
-    COMMAND "${PYTHON}" "${BOOT_ROOT}/tools/embed_platform_updater.py" --target esp32s3
+    COMMAND "${PYTHON}" "${BOOT_ROOT}/tools/embed_updater_image.py" --target esp32s3
         --bin "${AFFINE_ESP32S3_AGENT_BIN}" --out "${image}"
-    DEPENDS "${AFFINE_ESP32S3_AGENT_BIN}" "${BOOT_ROOT}/tools/embed_platform_updater.py"
-        "${BOOT_ROOT}/tools/embed_updater_image.py"
+    DEPENDS "${AFFINE_ESP32S3_AGENT_BIN}" "${BOOT_ROOT}/tools/embed_updater_image.py"
+        "${BOOT_ROOT}/tools/elf32.py" "${BOOT_ROOT}/tools/patch_boot_guard.py"
     VERBATIM)
 target_sources(${COMPONENT_LIB} PRIVATE "${image}/updater_image.c")

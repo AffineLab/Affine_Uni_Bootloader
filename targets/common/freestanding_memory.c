@@ -1,4 +1,4 @@
-/* Freestanding updater memory operations; no libc startup or heap. */
+/* Used with -fno-builtin where the target does not link libc. */
 #include <stddef.h>
 
 void *memcpy(void *dst, const void *src, size_t n)

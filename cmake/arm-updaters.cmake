@@ -1,83 +1,78 @@
-# Offset application updaters. Existing bootloader target flags/sources are unchanged.
-function(affine_arm_updater family variant name cpu)
-    set(updater_dir "${CMAKE_CURRENT_SOURCE_DIR}/targets/${family}_blupdater")
-    set(image_dir "${CMAKE_BINARY_DIR}/${name}-image")
-    if(family STREQUAL "at32f405")
-        set(boot bootloader_at32f405)
-        set(prefix AFFINE_AT32_UPDATER)
+include(${CMAKE_CURRENT_LIST_DIR}/platform-updater-capsule.cmake)
+
+function(affine_add_arm_updater name cpu flash)
+    set(common "${CMAKE_CURRENT_SOURCE_DIR}/targets/common")
+    set(image "${${name}_IMAGE_DIR}")
+    set(linker "${CMAKE_CURRENT_BINARY_DIR}/${name}.ld")
+    set(platform_sources "${flash}" "${image}/updater_image.c")
+    set(protocol_sources src/boot_protocol.c src/boot_crypto.c)
+    # Input order affects addresses in the linked updater BIN.
+    if(ARGV3 STREQUAL "CORE_FIRST")
+        set(sources ${protocol_sources} ${platform_sources})
     else()
-        set(boot bootloader_stm32h503)
-        set(prefix AFFINE_H503_UPDATER)
+        set(sources ${platform_sources} ${protocol_sources})
     endif()
-    set(${prefix}_CURRENT_BIN "" CACHE FILEPATH "Optional strict current bootloader BIN")
-    set(${prefix}_CURRENT_ELF "" CACHE FILEPATH "Matching optional strict bootloader ELF")
-    set(current_args)
-    set(current_depends)
-    if(${prefix}_CURRENT_BIN OR ${prefix}_CURRENT_ELF)
-        if(NOT ${prefix}_CURRENT_BIN OR NOT ${prefix}_CURRENT_ELF)
-            message(FATAL_ERROR "Supply both ${prefix}_CURRENT_BIN and _CURRENT_ELF")
-        endif()
-        set(current_args --current-bin "${${prefix}_CURRENT_BIN}" --current-elf "${${prefix}_CURRENT_ELF}")
-        set(current_depends "${${prefix}_CURRENT_BIN}" "${${prefix}_CURRENT_ELF}")
-    endif()
-    find_package(Python3 REQUIRED COMPONENTS Interpreter)
-    configure_file("${updater_dir}/updater.ld.in" "${CMAKE_BINARY_DIR}/${name}.ld" @ONLY)
-    add_custom_command(
-        OUTPUT "${image_dir}/updater_image.c" "${image_dir}/updater_image.h"
-        COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_updater_image.py"
-            --target ${family} --variant ${variant} --bin "${CMAKE_BINARY_DIR}/${boot}.bin"
-            --elf $<TARGET_FILE:${boot}> --out "${image_dir}" ${current_args}
-        DEPENDS ${boot} "${CMAKE_BINARY_DIR}/${boot}.bin"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_updater_image.py" ${current_depends})
+    configure_file("${common}/blupdater/arm.ld.in" "${linker}" @ONLY)
     add_executable(${name} EXCLUDE_FROM_ALL
-        "${CMAKE_CURRENT_SOURCE_DIR}/targets/common/boot_updater_arm.c"
-        "${CMAKE_CURRENT_SOURCE_DIR}/targets/common/boot_updater_arm_startup.c"
-        "${CMAKE_CURRENT_SOURCE_DIR}/targets/common/boot_updater_arm_runtime.c"
-        "${CMAKE_CURRENT_SOURCE_DIR}/targets/common/boot_updater.c"
-        src/boot_protocol.c src/boot_crypto.c "${updater_dir}/flash.c"
-        "${image_dir}/updater_image.c")
-    target_include_directories(${name} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/include" "${image_dir}")
-    if(family STREQUAL "at32f405")
-        target_include_directories(${name} PRIVATE "${AT32_TARGET_DIR}")
-        target_include_directories(${name} SYSTEM PRIVATE ${AT32_SDK_INCLUDES})
-        target_compile_definitions(${name} PRIVATE AFFINE_UPDATER_AT32 AT32F405CCT7)
-        if(variant STREQUAL "otghs")
-            target_compile_definitions(${name} PRIVATE AFFINE_AT32_USB_HS=1)
-        else()
-            target_compile_definitions(${name} PRIVATE AFFINE_AT32_USB_HS=0)
-        endif()
-    else()
-        target_include_directories(${name} SYSTEM PRIVATE
-            "${STM32H503_CUBE_DIR}/Drivers/CMSIS/Include"
-            "${STM32H503_CUBE_DIR}/Drivers/CMSIS/Device/ST/STM32H5xx/Include")
-        target_compile_definitions(${name} PRIVATE STM32H503xx)
-        if(AFFINE_BOOT_STM32H503_KEYCHIP_LAYOUT)
-            target_compile_definitions(${name} PRIVATE AFFINE_BOOT_H503_KEYCHIP_LAYOUT=1)
-        endif()
-    endif()
-    target_compile_options(${name} PRIVATE ${cpu} -Os -ffreestanding -fno-builtin -fno-lto
-        -ffunction-sections -fdata-sections -fno-unwind-tables -fno-asynchronous-unwind-tables -Wall -Wextra -Werror)
-    target_link_options(${name} PRIVATE ${cpu} -nostdlib
-        "-T${CMAKE_BINARY_DIR}/${name}.ld" -Wl,--gc-sections "-Wl,-Map=${CMAKE_BINARY_DIR}/${name}.map")
+        "${common}/boot_updater_arm.c"
+        "${common}/boot_updater_arm_startup.c"
+        "${common}/freestanding_memory.c"
+        "${common}/boot_updater.c" ${sources})
+    target_include_directories(${name} PRIVATE . include "${image}")
+    target_compile_options(${name} PRIVATE ${cpu} -Os -ffreestanding -fno-builtin
+        -ffunction-sections -fdata-sections -fno-unwind-tables -fno-asynchronous-unwind-tables
+        -Wall -Wextra -Werror)
+    target_link_options(${name} PRIVATE ${cpu} -nostdlib "-T${linker}" -Wl,--gc-sections
+        "-Wl,-Map=${CMAKE_CURRENT_BINARY_DIR}/${name}.map")
     target_link_libraries(${name} PRIVATE gcc)
+    set_property(TARGET ${name} APPEND PROPERTY LINK_DEPENDS "${linker}")
     add_custom_command(TARGET ${name} POST_BUILD
-        COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:${name}> "${CMAKE_BINARY_DIR}/${name}.bin"
-        BYPRODUCTS "${CMAKE_BINARY_DIR}/${name}.bin")
+        COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:${name}> "${CMAKE_CURRENT_BINARY_DIR}/${name}.bin"
+        BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/${name}.bin" VERBATIM)
 endfunction()
 
 if(AFFINE_BUILD_AT32F405)
-    affine_arm_updater(at32f405 ${AFFINE_BOOT_AT32_USB} "at32f405_bl_updater_${AFFINE_BOOT_AT32_USB}"
-        "-mcpu=cortex-m4;-mthumb;-mfpu=fpv4-sp-d16;-mfloat-abi=hard")
+    set(variant "${AFFINE_BOOT_AT32_USB}")
+    set(updater "at32f405_bl_updater_${variant}")
+    affine_platform_updater_capsule(${updater} TARGET at32f405 BOOT bootloader_at32f405
+        BINARY "${CMAKE_CURRENT_BINARY_DIR}/bootloader_at32f405.bin" ELF $<TARGET_FILE:bootloader_at32f405>
+        PREFIX AFFINE_AT32_UPDATER VARIANT "${variant}")
+    set(UPDATER_SLOT 228K)
+    set(UPDATER_RAM_BASE 0x20000000)
+    set(UPDATER_RAM_SIZE 0x19700)
+    set(UPDATER_REQUEST 0x20019700)
+    affine_add_arm_updater(${updater} "-mcpu=cortex-m4;-mthumb;-mfpu=fpv4-sp-d16;-mfloat-abi=hard"
+        targets/at32f405/blupdater/flash.c CORE_FIRST)
+    target_include_directories(${updater} PRIVATE "${AT32_TARGET_DIR}")
+    target_include_directories(${updater} SYSTEM PRIVATE ${AT32_SDK_INCLUDES})
+    target_compile_options(${updater} PRIVATE -fno-lto)
+    target_compile_definitions(${updater} PRIVATE AFFINE_UPDATER_AT32 AT32F405CCT7
+        "AFFINE_AT32_USB_HS=$<STREQUAL:${variant},otghs>")
 endif()
+
 if(AFFINE_BUILD_STM32H503)
     if(AFFINE_BOOT_STM32H503_KEYCHIP_LAYOUT)
-        set(H503_SLOT 40K)
-        set(h503_variant keychip)
-        set(h503_updater stm32h503_bl_updater_keychip)
+        set(UPDATER_SLOT 40K)
+        set(variant keychip)
+        set(updater stm32h503_bl_updater_keychip)
     else()
-        set(H503_SLOT 88K)
-        set(h503_variant linnea)
-        set(h503_updater stm32h503_bl_updater)
+        set(UPDATER_SLOT 88K)
+        set(variant linnea)
+        set(updater stm32h503_bl_updater)
     endif()
-    affine_arm_updater(stm32h503 ${h503_variant} ${h503_updater} "-mcpu=cortex-m33;-mthumb")
+    affine_platform_updater_capsule(${updater} TARGET stm32h503 BOOT bootloader_stm32h503
+        BINARY "${CMAKE_CURRENT_BINARY_DIR}/bootloader_stm32h503.bin" ELF $<TARGET_FILE:bootloader_stm32h503>
+        PREFIX AFFINE_H503_UPDATER VARIANT "${variant}")
+    set(UPDATER_RAM_BASE 0x20000000)
+    set(UPDATER_RAM_SIZE 0x7F00)
+    set(UPDATER_REQUEST 0x20007F00)
+    affine_add_arm_updater(${updater} "-mcpu=cortex-m33;-mthumb" targets/stm32h503/blupdater/flash.c CORE_FIRST)
+    target_include_directories(${updater} SYSTEM PRIVATE
+        "${STM32H503_CUBE_DIR}/Drivers/CMSIS/Include"
+        "${STM32H503_CUBE_DIR}/Drivers/CMSIS/Device/ST/STM32H5xx/Include")
+    target_compile_options(${updater} PRIVATE -fno-lto)
+    target_compile_definitions(${updater} PRIVATE STM32H503xx)
+    if(AFFINE_BOOT_STM32H503_KEYCHIP_LAYOUT)
+        target_compile_definitions(${updater} PRIVATE AFFINE_BOOT_H503_KEYCHIP_LAYOUT=1)
+    endif()
 endif()
