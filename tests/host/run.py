@@ -344,6 +344,23 @@ def main() -> int:
               result.returncode == 0 and "ALL PASS" in result.stdout)
     runpy.run_path(str(HERE / "arm_updater_generator_test.py"))["run"](REPO, out / "arm-updater-generator")
     check("Arm updater capsules (ELF/BIN, variants, layouts, default/strict)", True)
+    for target, flags in (
+        ("G431", ["-DAFFINE_UPDATER_G431", "-DAFFINE_UPDATER_GUARD_FIRST"]),
+        ("F072", []),
+        ("F072 Lite", ["-DAFFINE_UPDATER_KEEP_GUARD"]),
+        ("RP2350", ["-DTEST_RP2350"]),
+        ("ESP32-S3", ["-DTEST_ESP32S3"]),
+    ):
+        stem = "platform_updater_" + target.lower().replace(" ", "_")
+        exe = out / (stem + ".exe" if os.name == "nt" else stem)
+        must([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", *flags,
+              f"-I{REPO}", f"-I{REPO / 'include'}", HERE / "platform_updater_test.c",
+              REPO / "targets/common/boot_updater.c", REPO / "src/boot_protocol.c",
+              REPO / "src/boot_crypto.c", "-o", exe])
+        result = run([exe])
+        (logs / (stem + ".log")).write_text(result.stdout + result.stderr)
+        check(f"{target} updater (flash units, identity, order and interruption boundaries)",
+              result.returncode == 0 and "ALL PASS" in result.stdout)
 
     r = run([bins["core_test"], fx], timeout=600)
     (logs / "core_test.log").write_text(r.stdout + r.stderr)
