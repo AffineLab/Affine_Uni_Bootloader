@@ -7,6 +7,11 @@ cd "${ROOT_DIR}"
 BUILD_ROOT="${BUILD_ROOT:-build-ci}"
 BOOTLOADER_SIZE_LIMIT="${BOOTLOADER_SIZE_LIMIT:-24576}"
 BOOTLOADER_SIZE_WARN="${BOOTLOADER_SIZE_WARN:-22528}"
+case "${1:-}" in
+    "") build_only=0 ;;
+    --build-only) build_only=1 ;;
+    *) echo "Usage: tools/ci.sh [--build-only]" >&2; exit 2 ;;
+esac
 
 cmake_configure_build() {
     local target_name="$1"
@@ -86,6 +91,10 @@ PY
 
 # Start from an empty BUILD_ROOT, except for the SDK the workflow fetched there.
 mkdir -p "${BUILD_ROOT}"
+case "$(cd "${BUILD_ROOT}" && pwd -P)" in
+    "${ROOT_DIR}/"*) ;;
+    *) echo "BUILD_ROOT must be inside the repository" >&2; exit 2 ;;
+esac
 find "${BUILD_ROOT}" -mindepth 1 -maxdepth 1 ! -name at32-sdk ! -name ch32-sdk ! -name pico-sdk ! -name picotool -exec rm -rf {} +
 AT32_SDK_COMMIT=5dd9d55a2ce9ffa8fe0cb2652ac142920f2094a3
 if [ -z "${AFFINE_AT32_SDK_DIR:-}" ]; then
@@ -114,12 +123,13 @@ if [ -z "${AFFINE_CH32_SDK_DIR:-}" ]; then
 fi
 AFFINE_CH32_SDK_DIR="$(cd "${AFFINE_CH32_SDK_DIR}" && pwd)"
 
-python3 -m py_compile tools/boot_test.py
-# The UART options parse (a dry run opens no port).
-python3 tools/boot_test.py COM0 probe --dry-run --transport uart --baud 115200
-git diff --check -- . ':!third_party'
-
-run_manifest_smoke
+if [ "${build_only}" = 0 ]; then
+    python3 -m py_compile tools/boot_test.py
+    # The UART options parse (a dry run opens no port).
+    python3 tools/boot_test.py COM0 probe --dry-run --transport uart --baud 115200
+    git diff --check -- . ':!third_party'
+    run_manifest_smoke
+fi
 
 cmake_configure_build \
     STM32F072 \
@@ -147,6 +157,27 @@ cmake_configure_build \
 # The updater embeds the stamped, guarded bootloader built above and refuses
 # an unstamped one, so building it also checks the stamping.
 ninja -C "${BUILD_ROOT}/stm32g431" g431_bl_updater
+check_size G431-updater "${BUILD_ROOT}/stm32g431/g431_bl_updater.bin" 94208 90112
+python3 tools/check_stm32_updater.py "${BUILD_ROOT}/stm32g431" stm32g431
+
+for transport in usb uart dual; do
+    monica_dir="${BUILD_ROOT}/stm32f072"
+    if [ "${transport}" != usb ]; then monica_dir+="-${transport}"; fi
+    lite_dir="${BUILD_ROOT}/stm32f072-monica-lite-r1-${transport}"
+    cmake -S . -B "${lite_dir}" -G Ninja \
+        -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/arm-none-eabi-gcc.cmake \
+        -DAFFINE_BUILD_STM32F072=ON -DAFFINE_BOOT_F072_BOARD=monica_lite_r1 \
+        "-DAFFINE_BOOT_TRANSPORT=${transport}"
+    for board in monica monica_lite_r1; do
+        dir="${monica_dir}"
+        if [ "${board}" = monica_lite_r1 ]; then dir="${lite_dir}"; fi
+        target="stm32f072_bl_updater_${board}_${transport}"
+        ninja -C "${dir}" "${target}"
+        check_size "${target}" "${dir}/${target}.bin" 104448 98304
+        check_size "F072-${board}-${transport}" "${dir}/bootloader_stm32f072.bin"
+        python3 tools/check_stm32_updater.py "${dir}" stm32f072 --board "${board}" --transport "${transport}"
+    done
+done
 
 cmake_configure_build \
     STM32H503 \
@@ -204,8 +235,12 @@ for board in pico2 rp2354; do
     cmake --build "${BUILD_ROOT}/rp2350-${board}"
     check_size "RP2350-${board}" "${BUILD_ROOT}/rp2350-${board}/bootloader_rp2350.bin" 28672 27648
     python3 tools/check_rp2350.py "${BUILD_ROOT}/rp2350-${board}"
+    cmake --build "${BUILD_ROOT}/rp2350-${board}" --target "rp2350_bl_updater_${board}"
+    python3 tools/check_rp2350_updater.py "${BUILD_ROOT}/rp2350-${board}" "${board}"
 done
 
 # Core/dual transport plus AT32/RP2350/CH32 adapters; all hardware interfaces are faked.
-python3 tests/host/run.py --build-dir "${BUILD_ROOT}/host" \
-    --at32-sdk-dir "${AFFINE_AT32_SDK_DIR}" --pico-sdk-dir "${PICO_SDK_PATH}"
+if [ "${build_only}" = 0 ]; then
+    python3 tests/host/run.py --build-dir "${BUILD_ROOT}/host" \
+        --at32-sdk-dir "${AFFINE_AT32_SDK_DIR}" --pico-sdk-dir "${PICO_SDK_PATH}"
+fi
