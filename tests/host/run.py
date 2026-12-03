@@ -332,6 +332,19 @@ def main() -> int:
     runpy.run_path(str(HERE / "updater_generator_test.py"))["run"](REPO, out / "updater-generator")
     check("Updater capsule generator (default/strict, D6 classifier, ELF/BIN and IDs)", True)
 
+    for target, flags in (("AT32", ["-DTEST_AT32"]), ("H503", [])):
+        exe = out / (f"arm_updater_{target}.exe" if os.name == "nt" else f"arm_updater_{target}")
+        must([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", *flags,
+              f"-I{REPO}", f"-I{REPO / 'include'}", HERE / "arm_updater_test.c",
+              REPO / "targets/common/boot_updater.c", REPO / "src/boot_protocol.c",
+              REPO / "src/boot_crypto.c", "-o", exe])
+        result = run([exe])
+        (logs / f"arm_updater_{target}.log").write_text(result.stdout + result.stderr)
+        check(f"{target} updater (word/quadword units, ECC, metadata, reset/halt, interruptions)",
+              result.returncode == 0 and "ALL PASS" in result.stdout)
+    runpy.run_path(str(HERE / "arm_updater_generator_test.py"))["run"](REPO, out / "arm-updater-generator")
+    check("Arm updater capsules (ELF/BIN, variants, layouts, default/strict)", True)
+
     r = run([bins["core_test"], fx], timeout=600)
     (logs / "core_test.log").write_text(r.stdout + r.stderr)
     for line in r.stdout.splitlines():
