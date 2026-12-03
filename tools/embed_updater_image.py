@@ -153,7 +153,7 @@ def inspect_arm(binary, elf, target):
     return image, (c[11], c[12], c[14], variant), (24576, c[8])
 
 
-def write_capsule(image, current, identity, geometry, out):
+def write_capsule(image, current, identity, geometry, out, alignment=4):
     """Shared container serialization; target inspectors supply identity/geometry."""
     boot_size, erase_size = geometry
     require(0 < len(image) <= boot_size, "image bounds")
@@ -179,7 +179,7 @@ def write_capsule(image, current, identity, geometry, out):
     initial += ", ".join(str(x)+"U" for x in values[6:10]) + ", " + sha(values[10]) + ", "
     initial += f"{values[11]}U, {values[12]}U, " + sha(values[13]) + f", {values[14]}U"
     source = '#include "updater_image.h"\nconst boot_updater_header_t g_updater_header = {' + initial + '};\n'
-    source += f'const uint8_t g_updater_image[{boot_size}] __attribute__((aligned(4))) = {{\n'
+    source += f'const uint8_t g_updater_image[{boot_size}] __attribute__((aligned({alignment}))) = {{\n'
     source += "\n".join("    " + ", ".join(f"0x{x:02x}" for x in padded[i:i+16]) + "," for i in range(0,len(padded),16))
     source += '\n};\n'
     (out / "updater_image.c").write_text(source, encoding="utf-8", newline="\n")

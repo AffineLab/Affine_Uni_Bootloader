@@ -4,6 +4,12 @@
 
 #if defined(AFFINE_UPDATER_AT32)
 #include "at32f402_405.h"
+#elif defined(AFFINE_UPDATER_F072)
+#include "stm32f0xx.h"
+#include "targets/stm32_blupdater/identity.h"
+#elif defined(AFFINE_UPDATER_G431)
+#include "stm32g4xx.h"
+#include "targets/stm32_blupdater/identity.h"
 #else
 #include "stm32h5xx.h"
 #endif
@@ -28,6 +34,11 @@ static bool checked_read(uint32_t address, void *out, uint32_t length)
 
 static uint32_t current_variant(void)
 {
+#if defined(AFFINE_UPDATER_F072) || defined(AFFINE_UPDATER_G431)
+    uint32_t words[48];
+    return checked_read(UPDATER_FLASH_BASE, words, sizeof(words)) ?
+           boot_stm32_variant(words, UPDATER_REQUEST, UPDATER_VARIANT_IS_F072) : 0U;
+#else
     uint32_t words[94];
     if (!checked_read(UPDATER_FLASH_BASE, words, sizeof(words)))
     {
@@ -39,11 +50,18 @@ static uint32_t current_variant(void)
 #else
                             false);
 #endif
+#endif
 }
 
 static bool running_identity(void *context, boot_updater_identity_t *out)
 {
     (void)context;
+#if defined(AFFINE_UPDATER_KEEP_GUARD) || defined(AFFINE_UPDATER_GUARD_FIRST)
+    if (!boot_stm32_guard_valid(g_updater_image, g_updater_header.image_size, STAMP_OFFSET))
+    {
+        return false;
+    }
+#endif
     uint32_t crc = 0U;
     const uint32_t size = (uint32_t)__updater_image_size;
     for (uint32_t offset = 0U; offset < size; offset += 256U)
@@ -57,10 +75,17 @@ static bool running_identity(void *context, boot_updater_identity_t *out)
     {
         return false;
     }
-    for (uint32_t copy = 0U; copy < 2U; ++copy)
+#if defined(AFFINE_UPDATER_F072) || defined(AFFINE_UPDATER_G431)
+    const uint32_t stride = g_target_config.erase_size;
+    const uint32_t copies = g_target_config.metadata_size / stride;
+#else
+    const uint32_t stride = UPDATER_ERASE_SIZE;
+    const uint32_t copies = 2U;
+#endif
+    for (uint32_t copy = 0U; copy < copies; ++copy)
     {
         boot_metadata_t metadata;
-        if (checked_read(g_target_config.metadata_base + copy * UPDATER_ERASE_SIZE,
+        if (checked_read(g_target_config.metadata_base + copy * stride,
                          &metadata, sizeof(metadata)) &&
             boot_arm_metadata(&metadata, &g_target_config, size, crc, current_variant(), out))
         {

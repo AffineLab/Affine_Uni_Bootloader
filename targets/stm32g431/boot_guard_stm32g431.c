@@ -7,7 +7,7 @@
  * the rest of the bootloader is complete. If it is not, it starts the MCU's own
  * USB DFU loader in system memory instead of running into half-written code.
  *
- * That makes replacing the bootloader (targets/stm32g431_blupdater) restartable:
+ * That makes replacing the bootloader (targets/stm32_blupdater) restartable:
  * write the first page first, then the rest. Power lost at any point after the
  * first page leaves a board that comes up in the ROM loader and can be written
  * again. Only the erase and write of the first page itself is unprotected.

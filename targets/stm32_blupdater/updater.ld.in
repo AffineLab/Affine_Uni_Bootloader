@@ -1,0 +1,34 @@
+ENTRY(Reset_Handler)
+MEMORY
+{
+    FLASH (rx) : ORIGIN = 0x08006000, LENGTH = @UPDATER_SLOT@
+    RAM (rwx) : ORIGIN = @UPDATER_RAM_BASE@, LENGTH = @UPDATER_RAM_SIZE@
+    REQUEST (rw) : ORIGIN = @UPDATER_REQUEST@, LENGTH = 0x100
+}
+_estack = ORIGIN(RAM) + LENGTH(RAM);
+SECTIONS
+{
+    .isr_vector : { KEEP(*(.isr_vector)) } > FLASH
+    .text : { *(.text*) *(.rodata*) . = ALIGN(16); } > FLASH
+    .data :
+    {
+        _sdata = .;
+        *(.data*)
+        . = ALIGN(4);
+        __ram_flash_start = .;
+        *(.ramtext*)
+        . = ALIGN(16);
+        __ram_flash_end = .;
+        _edata = .;
+    } > RAM AT> FLASH
+    _sidata = LOADADDR(.data);
+    __updater_load_end = LOADADDR(.data) + SIZEOF(.data);
+    __updater_image_size = __updater_load_end - ORIGIN(FLASH);
+    .bss (NOLOAD) : { _sbss = .; *(.bss*) *(COMMON) . = ALIGN(8); _ebss = .; } > RAM
+    .stack _estack - 4096 (NOLOAD) : { __stack_bottom = .; . += 4096; } > RAM
+    .boot_request (NOLOAD) : { __boot_request = .; . += 0x100; } > REQUEST
+    /DISCARD/ : { *(.comment) *(.eh_frame*) *(.ARM.exidx*) *(.ARM.extab*) }
+    ASSERT(ADDR(.isr_vector) == 0x08006000, "updater vectors must be at app base")
+    ASSERT(__updater_load_end <= ORIGIN(FLASH) + LENGTH(FLASH), "updater exceeds app slot")
+    ASSERT(_ebss <= __stack_bottom, "updater RAM overlaps stack")
+}

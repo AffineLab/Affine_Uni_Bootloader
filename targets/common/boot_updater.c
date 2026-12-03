@@ -122,11 +122,29 @@ boot_updater_result_t boot_updater_run(const boot_updater_header_t *h, const uin
         return finish(io, BOOT_UPDATER_UNKNOWN_CURRENT, BOOT_UPDATER_UNTOUCHED);
     }
 
-    /* No guard: invalidate entry first, complete the body, publish entry last. */
+#if defined(AFFINE_UPDATER_KEEP_GUARD)
+    /* The only recovery path lives in this erase unit. Refuse before any
+       mutation unless the replacement preserves the entire installed page. */
+    for (uint32_t offset = 0U; offset < h->erase_size; offset += BOOT_UPDATER_UNIT)
+    {
+        if (!same_unit(io, image, offset))
+        {
+            return finish(io, BOOT_UPDATER_UNKNOWN_CURRENT, BOOT_UPDATER_UNTOUCHED);
+        }
+    }
+#else
+    /* Invalidate entry first, or install the complete recovery guard first. */
     if (!io->erase(io->context, 0U))
     {
         return finish(io, BOOT_UPDATER_IO_ERROR, BOOT_UPDATER_MAY_BE_DAMAGED);
     }
+#if defined(AFFINE_UPDATER_GUARD_FIRST)
+    if (!write_erase_unit(io, image, 0U))
+    {
+        return finish(io, BOOT_UPDATER_IO_ERROR, BOOT_UPDATER_MAY_BE_DAMAGED);
+    }
+#endif
+#endif
     for (uint32_t offset = h->erase_size; offset < h->boot_size; offset += h->erase_size)
     {
         if (!io->erase(io->context, offset) || !write_erase_unit(io, image, offset))
@@ -142,8 +160,12 @@ boot_updater_result_t boot_updater_run(const boot_updater_header_t *h, const uin
             return finish(io, BOOT_UPDATER_IO_ERROR, BOOT_UPDATER_MAY_BE_DAMAGED);
         }
     }
+#if defined(AFFINE_UPDATER_KEEP_GUARD) || defined(AFFINE_UPDATER_GUARD_FIRST)
+    if (!fingerprint(io, h->boot_size, h->image_crc32, h->image_sha256))
+#else
     if (!write_erase_unit(io, image, 0U) ||
         !fingerprint(io, h->boot_size, h->image_crc32, h->image_sha256))
+#endif
     {
         return finish(io, BOOT_UPDATER_IO_ERROR, BOOT_UPDATER_MAY_BE_DAMAGED);
     }
