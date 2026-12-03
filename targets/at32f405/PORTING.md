@@ -99,3 +99,95 @@ then call `boot_jump_with_stack()`. There is no boot guard or updater.
 Host fakes test the adapter's descriptors, FS/HS packet buffering, full-size
 frames, ZLP completion, reset/suspend and control bounds. They do not execute
 SDK code, initialize clocks or demonstrate USB or flash hardware behavior.
+
+## Bootloader updater
+
+`at32f405_bl_updater_otgfs1.bin` and `at32f405_bl_updater_otghs.bin` are
+applications that replace the bootloader through its existing app-update path.
+Build the matching target explicitly in the bootloader's build directory:
+
+```sh
+cmake --build build-a405 --target at32f405_bl_updater_otgfs1
+python tools/check_at32f405_updater.py build-a405 otgfs1
+```
+
+Use the `otghs` target and inspector argument in a separate HS build. Flash the
+updater as an application through the currently running bootloader, with the
+same signing/encryption policy as other applications. The updater does not
+provide USB itself. A completed update, or an already-current region, requests
+and resets into the bootloader with USB. Flash the real application afterwards.
+
+Before erasing, the updater checks its capsule CRC/SHA-256, committed metadata
+IDs and the metadata size/CRC of the running updater. It classifies the current
+bootloader using the SDK NMI/default vector and IRQ slots 67 and 77 (vector
+indices 83 and 93). Exactly one USB handler must differ from the default. Wrong
+IDs or USB variant are refused; a pre-erase refusal returns to the untouched
+old bootloader when its vectors are classifiable. Unknown conventions and
+invalid vectors halt without erasing. This structural check is not a hash or
+signature check of the old executable body.
+
+By default no historical bootloader BIN/ELF is needed. Optional
+`AFFINE_AT32_UPDATER_CURRENT_BIN` and `AFFINE_AT32_UPDATER_CURRENT_ELF` add an
+exact old-image size/CRC/SHA restriction. Both must be supplied together and
+must have matching IDs and USB variant. A full-region already-current match
+still returns without erasing. CRC/SHA integrity does not authenticate the
+capsule independently of the existing application's update policy.
+
+The app links at `0x08006000`, reserves `0x20019700..0x200197FF` for the
+one-shot request, and has a 4 KiB stack below it. Boot vectors/MSP follow the
+normal Cortex-M handoff. The complete 24 KiB capsule stays in app flash; only
+256-byte units are staged in RAM. Erase is 2 KiB and programming is one 4-byte
+word at a time. Erase readback is checked against FF. Erase/program polling,
+its callees, exception handlers and the active vector table are in SRAM.
+No whole-image SRAM copy is used. The inspector checks the RAM call closure.
+The physical same-bank read-while-write/stall behavior is not established by
+the supplied SDK, so no flash instruction fetch is needed while busy.
+
+There is no guard: sector 0 is erased first; all body sectors are written and
+verified, then rechecked; sector 0 is written last. The whole 24 KiB region is
+verified afterwards. A failure after erase is attempted halts with interrupts
+off and feeds an inherited watchdog. A permanently busy controller stays in
+its SRAM polling loop with watchdog reload, rather than returning to flash.
+Unused capsule bytes are explicitly programmed FF; programmed words are never
+revisited before erase.
+
+Power loss during sector 0 erase or its final publication can leave partial
+entry code. Power loss anywhere during rewriting may require **BOOT0 plus the
+Artery ROM loader**. This board has been flashed through ROM DFU with dfu-util.
+The updater does not jump to ROM, change boot configuration or write option
+bytes. Physical recovery access is required before testing interrupted writes.
+Timing, power-cut recovery, both USB variants and watchdog margins are not yet
+validated on hardware for these updater apps.
+
+| Contract / implementation evidence | Source |
+| --- | --- |
+| App/metadata bounds and request reservation | `targets/at32f405/board_config.h:7-28`; `boot_platform_at32f405.c:103-126` |
+| 2 KiB xC erase sectors; erased halfword FFFF | SDK `project/at_start_f405/examples/flash/flash_write_read/src/flash.c:32-36,104-108` |
+| Normal unlock, sector erase and word program sequences | SDK `libraries/drivers/src/at32f402_405_flash.c:150-185,272-285` |
+| USB IRQ numbers and default aliases | SDK `libraries/cmsis/cm4/device_support/at32f402_405.h:262,271`; `startup/gcc/startup_at32f402_405.s:437-465` relative to that device directory |
+| SRAM busy code, blank/readback checks, watchdog reload | `targets/at32f405_blupdater/flash.c`; `targets/common/boot_updater_arm_startup.c` |
+| Entry-first invalidation / entry-last publication | `targets/common/boot_updater.c:123-157` |
+
+### Updater board checks
+
+Run on each wiring/peripheral combination, starting with a known working
+bootloader and available BOOT0 recovery:
+
+1. Save the bootloader identity/status, then install the matching same-version
+   updater. Expect USB to return and the bootloader to stay ready. A first run
+   may normalize the unused boot tail to FF; a repeat should perform no writes.
+2. Install an updater carrying a visibly distinguishable compatible test build.
+   Expect the changed behavior after USB returns. Restore the normal build with
+   its updater and confirm the original behavior.
+3. Install the opposite USB-variant updater. Expect refusal and the original
+   USB bootloader to return. Test a strict-reference mismatch the same way.
+4. Test wrong board/layout metadata or a damaged capsule in a controlled fixture.
+   Expect no erase and old USB when its vectors remain classifiable. Invalid
+   boot vectors instead leave the updater halted; use BOOT0 recovery if it
+   cannot be re-entered normally.
+5. Only after recovery has been proven, cut power during first-sector erase,
+   body programming and first-sector publication. Expect BOOT0/ROM DFU recovery
+   may be needed in every case. Restore the bootloader through ROM, then repeat
+   normal update and application installation.
+6. With an already-running watchdog, repeat normal and interrupted/error cases.
+   Successful runs must return to USB; failure halts must keep feeding it.

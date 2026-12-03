@@ -17,7 +17,7 @@ The bootloader occupies `0x08000000`-`0x08005FFF` on STM32/AT32/CH32 and `0x1000
 
 - **STM32G431**: `0x0801D000`-`0x0801DFFF` is the application's settings page (Mai_stm32) and is never erased. The first flash page holds a boot guard that starts the ST ROM DFU loader if the rest of the bootloader is incomplete; `g431_bl_updater` replaces the bootloader in the field from an application.
 - **STM32F072**: Cortex-M0 has no VTOR, so the bootloader copies the application vectors to SRAM and remaps it: applications must start their RAM at `0x200000C0`. Monica Lite R1 builds have the same boot guard.
-- **STM32H503**: `-DAFFINE_BOOT_STM32H503_KEYCHIP_LAYOUT=ON` limits the slot to 40 KiB (`0x08006000`-`0x0800FFFF`) for Keychip.
+- **STM32H503**: `-DAFFINE_BOOT_STM32H503_KEYCHIP_LAYOUT=ON` limits the slot to 40 KiB (`0x08006000`-`0x0800FFFF`) for Keychip. The `stm32h503_bl_updater` and `_keychip` apps replace the bootloader through the existing app-update path; see [updater notes](targets/stm32h503/PORTING.md).
 
 ## Building
 
@@ -61,6 +61,8 @@ Use `usbfs` in a second directory for the other peripheral. It needs xPack riscv
 - `ch32v203_bl_updater_usbd` / `_usbfs` (same build directory, built explicitly) is an application that replaces the bootloader in the field, flashed through the existing bootloader; it needs no BOOT0 press. It refuses a mismatched target, board, layout or USB variant before erasing and returns to the bootloader.
 
 RP2350 is a standalone secure Arm project: `cmake -S targets/rp2350 -B build-rp2350 -G Ninja -DCMAKE_BUILD_TYPE=MinSizeRel -DPICO_SDK_PATH=<sdk> `-Dpicotool_DIR=<installed-package>`, then `cmake --build build-rp2350`; add `-DAFFINE_RP2350_BOARD=rp2354` for RP2354. It includes an offset test app by default (`AFFINE_RP2350_BUILD_TEST_APP=OFF` disables it). See [RP2350 port notes](targets/rp2350/PORTING.md) for the pinned tools, app contract, watchdog request, E10 UF2 block and board results. This target is not yet in `tools/release.sh`.
+
+- **AT32F405 bootloader updater**: build `at32f405_bl_updater_otgfs1` or `_otghs` explicitly in the matching bootloader build directory. Flash it as an application; it checks IDs and the running USB variant, replaces the boot region and resets into the bootloader. See [target notes](targets/at32f405/PORTING.md#bootloader-updater). Interrupted rewrites on AT32/H503 may require BOOT0 plus the vendor ROM loader.
 
 ## Flashing
 
