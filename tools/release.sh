@@ -129,14 +129,66 @@ build_target_variant() {
     check_size "${target}-${variant}" "${DIST_DIR}/${output_base}.bin"
 }
 
+copy_firmware() {
+    local source="$1" stem="$2" destination="$3"
+    shift 3
+    local kind
+    for kind in "$@"; do
+        cp "${source}/${stem}.${kind}" "${DIST_DIR}/${destination}.${kind}"
+    done
+}
+
+package_updaters() {
+    local firmware="$BUILD_ROOT/firmware"
+    local esp="${AFFINE_ESP32S3_BUILD_ROOT:-}"
+    BUILD_ROOT="$firmware" bash tools/ci.sh --build-only
+    copy_firmware "$firmware/stm32g431" g431_bl_updater g431_bl_updater bin elf map
+    copy_firmware "$firmware/stm32h503" stm32h503_bl_updater stm32h503_bl_updater bin elf map
+    copy_firmware "$firmware/stm32h503-keychip" bootloader_stm32h503 bootloader_stm32h503_keychip bin elf map
+    copy_firmware "$firmware/stm32h503-keychip" stm32h503_bl_updater_keychip stm32h503_bl_updater_keychip bin elf map
+
+    local board transport variant dir updater
+    for transport in usb uart dual; do
+        for board in monica monica_lite_r1; do
+            if [ "$board" = monica_lite_r1 ]; then
+                dir="$firmware/stm32f072-monica-lite-r1-$transport"
+                copy_firmware "$dir" bootloader_stm32f072_stamped "bootloader_stm32f072_${board}_${transport}_stamped" bin
+                copy_firmware "$dir" bootloader_stm32f072 "bootloader_stm32f072_${board}_${transport}" elf map
+            else
+                dir="$firmware/stm32f072"
+                if [ "$transport" != usb ]; then dir+="-$transport"; fi
+                copy_firmware "$dir" bootloader_stm32f072 "bootloader_stm32f072_${board}_${transport}" bin elf map
+            fi
+            updater="stm32f072_bl_updater_${board}_${transport}"
+            copy_firmware "$dir" "$updater" "$updater" bin elf map
+        done
+    done
+    for variant in otgfs1 otghs; do
+        copy_firmware "$firmware/at32f405-$variant" bootloader_at32f405 "bootloader_at32f405_$variant" bin elf map
+        updater="at32f405_bl_updater_$variant"
+        copy_firmware "$firmware/at32f405-$variant" "$updater" "$updater" bin elf map
+    done
+    for variant in usbd usbfs; do
+        copy_firmware "$firmware/ch32v203-$variant" bootloader_ch32v203 "bootloader_ch32v203_$variant" bin elf map
+        updater="ch32v203_bl_updater_$variant"
+        copy_firmware "$firmware/ch32v203-$variant" "$updater" "$updater" bin elf map
+    done
+    for board in pico2 rp2354; do
+        copy_firmware "$firmware/rp2350-$board" bootloader_rp2350 "bootloader_rp2350_$board" bin uf2 elf
+        updater="rp2350_bl_updater_$board"
+        copy_firmware "$firmware/rp2350-$board/blupdater" "$updater" "$updater" bin uf2 elf
+    done
+    if [ -z "$esp" ]; then
+        BUILD_ROOT="$BUILD_ROOT/idf" bash tools/ci_esp32s3.sh --build-only
+        esp="$BUILD_ROOT/idf/esp32s3"
+    fi
+    python3 tools/check_esp32s3_updater.py "$esp/blupdater" "$esp/agent/affine_esp32s3_agent.bin"
+    python3 tools/package_esp32s3_release.py "$esp" "$DIST_DIR"
+}
+
 write_release_metadata() {
     local commit
     commit="$(git rev-parse --short=12 HEAD 2>/dev/null || printf unknown)"
-
-    (
-        cd "${DIST_DIR}"
-        sha256sum bootloader_* production_public_key.pem > SHA256SUMS.txt
-    )
 
     python3 - "${DIST_DIR}" "${RELEASE_VERSION}" "${commit}" "${PRODUCTION_REQUIRE_ANTI_ROLLBACK}" <<'PY'
 import hashlib
@@ -177,12 +229,20 @@ target_identity = {
         "flash_layout_id": "0x48353041",
     },
 }
-for path in sorted(dist.glob("bootloader_*.*")):
+for path in sorted(dist.rglob("*")):
+    if not path.is_file() or path.name == "production_public_key.pem":
+        continue
+    data = path.read_bytes()
     match = re.match(r"bootloader_(stm32f072|stm32g431|stm32h503)_(unsigned|production)\.(bin|elf|map)$", path.name)
     if not match:
+        artifacts.append({
+            "file": path.relative_to(dist).as_posix(),
+            "kind": path.suffix.lstrip("."),
+            "bytes": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(),
+        })
         continue
     target, variant, kind = match.groups()
-    data = path.read_bytes()
     policy = {
         "allow_unsigned_updates": variant == "unsigned",
         "require_signed_updates": variant == "production",
@@ -214,13 +274,16 @@ manifest = {
     "artifacts": artifacts,
 }
 (dist / "RELEASE_MANIFEST.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+(dist / "SHA256SUMS.txt").write_text(
+    "".join(f"{entry['sha256']}  {entry['file']}\n" for entry in
+            [*artifacts, manifest["production_public_key"]]), encoding="utf-8", newline="\n")
 
 rows = [
     "| Target | Variant | BIN | Size | SHA-256 |",
     "| --- | --- | --- | ---: | --- |",
 ]
 for item in artifacts:
-    if item["kind"] != "bin":
+    if item["kind"] != "bin" or "target" not in item:
         continue
     rows.append(
         f"| `{item['target']}` | `{item['variant']}` | `{item['file']}` | "
@@ -254,6 +317,17 @@ Production public key: `{public_key.name}`
 - `unsigned`: allows unsigned updates and signed manifest updates. Use for development, bring-up, and recovery-friendly deployments.
 - `production`: requires signed manifest updates and rejects unsigned committed applications. Anti-rollback is {"required for every signed update" if production_require_anti else "available when requested by the signed manifest"}.
 
+## Bootloader updater applications
+
+Select the exact board, layout and transport. The supplied updaters carry the
+default-policy bootloaders. For a production installation, build a capsule with
+the intended production policy and keys before distribution.
+
+The ESP32-S3 factory set is in `esp32s3/` and `esp32s3_factory.zip`. Its IDF
+offsets and file paths are in `flasher_args.json`. Install the ESP32-S3 updater
+BIN through Uni at `ota_0`; its IDF build's factory flash recipe is for build
+validation only.
+
 ## Device Identity
 
 USB product string: `Affine Uni Bootloader`
@@ -272,6 +346,24 @@ See `RELEASE_MANIFEST.json` and `SHA256SUMS.txt` for machine-readable metadata.
 PY
 }
 
+for dir in "$BUILD_ROOT" "$DIST_DIR"; do
+    case "$(realpath -m "$dir")" in
+        "$ROOT_DIR/"*) ;;
+        *) echo "Release build and distribution directories must be inside the repository" >&2; exit 2 ;;
+    esac
+done
+if [ -z "${AFFINE_ESP32S3_BUILD_ROOT:-}" ] && [ -z "${IDF_PATH:-}" ]; then
+    echo "Set IDF_PATH to ESP-IDF v6.1.1 or supply AFFINE_ESP32S3_BUILD_ROOT from tools/ci_esp32s3.sh" >&2
+    exit 2
+fi
+if [ -n "${AFFINE_ESP32S3_BUILD_ROOT:-}" ]; then
+    case "$(realpath -m "$AFFINE_ESP32S3_BUILD_ROOT")/" in
+        "$(realpath -m "$BUILD_ROOT")/"*|"$(realpath -m "$DIST_DIR")/"*)
+            echo "Put the prebuilt ESP32-S3 inputs outside BUILD_ROOT and DIST_DIR" >&2
+            exit 2
+            ;;
+    esac
+fi
 rm -rf "${BUILD_ROOT}" "${DIST_DIR}"
 mkdir -p "${BUILD_ROOT}" "${DIST_DIR}"
 
@@ -285,6 +377,11 @@ build_target_variant stm32f072 -DAFFINE_BUILD_STM32F072 bootloader_stm32f072 pro
 build_target_variant stm32g431 -DAFFINE_BUILD_STM32G431 bootloader_stm32g431 production 0 1 1 "$(bool_value "${PRODUCTION_REQUIRE_ANTI_ROLLBACK}")" "${production_key_header}"
 build_target_variant stm32h503 -DAFFINE_BUILD_STM32H503 bootloader_stm32h503 production 0 1 1 "$(bool_value "${PRODUCTION_REQUIRE_ANTI_ROLLBACK}")" "${production_key_header}"
 
+package_updaters
 write_release_metadata
+(
+    cd "${DIST_DIR}"
+    sha256sum --check --quiet SHA256SUMS.txt
+)
 
 echo "Release artifacts written to ${DIST_DIR}"
