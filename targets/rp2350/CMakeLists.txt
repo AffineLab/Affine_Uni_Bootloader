@@ -79,3 +79,4 @@ option(AFFINE_RP2350_BUILD_TEST_APP "Build the offset jump/re-entry test app" ON
 if(AFFINE_RP2350_BUILD_TEST_APP)
     add_subdirectory(test_app)
 endif()
+add_subdirectory(blupdater)
