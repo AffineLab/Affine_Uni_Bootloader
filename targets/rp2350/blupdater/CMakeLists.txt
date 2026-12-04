@@ -1,5 +1,8 @@
 include("${BOOT_ROOT}/cmake/platform-updater-capsule.cmake")
 set(name "rp2350_bl_updater_${AFFINE_RP2350_BOARD}")
+if(AFFINE_PER_CHIP_BOOTLOADER)
+    set(name rp2350_bl_updater)
+endif()
 affine_platform_updater_capsule(${name} TARGET rp2350 BOARD "${AFFINE_RP2350_BOARD}"
     PREFIX AFFINE_RP2350_UPDATER BOOT bootloader_rp2350
     BINARY "${CMAKE_BINARY_DIR}/bootloader_rp2350.bin" ELF $<TARGET_FILE:bootloader_rp2350>)
@@ -7,6 +10,15 @@ set(image "${${name}_IMAGE_DIR}")
 add_executable(${name} EXCLUDE_FROM_ALL main.c "${image}/updater_image.c"
     "${BOOT_ROOT}/targets/common/boot_updater.c"
     "${BOOT_ROOT}/src/boot_protocol.c" "${BOOT_ROOT}/src/boot_crypto.c")
+if(AFFINE_PER_CHIP_BOOTLOADER)
+    target_sources(${name} PRIVATE "${BOOT_ROOT}/targets/common/boot_board_record.c"
+        "${BOOT_ROOT}/targets/common/boot_updater_board.c")
+    target_compile_definitions(${name} PRIVATE AFFINE_UPDATER_PER_CHIP=1)
+    if(NOT AFFINE_RP2350_BOARD_OTP_ROW STREQUAL "")
+        target_sources(${name} PRIVATE ../board_otp.c)
+        target_compile_definitions(${name} PRIVATE "AFFINE_RP2350_BOARD_OTP_ROW=${AFFINE_RP2350_BOARD_OTP_ROW}")
+    endif()
+endif()
 target_include_directories(${name} PRIVATE .. "${BOOT_ROOT}" "${BOOT_ROOT}/include" "${image}")
 target_compile_options(${name} PRIVATE -Os -Wall -Wextra -Werror)
 target_compile_definitions(${name} PRIVATE PICO_FLASH_SIZE_BYTES=2097152)

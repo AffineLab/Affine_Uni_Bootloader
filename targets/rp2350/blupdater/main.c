@@ -9,6 +9,16 @@
 
 #include <string.h>
 
+#ifdef AFFINE_UPDATER_PER_CHIP
+#include "targets/common/boot_updater_board.h"
+static boot_updater_board_t board_update = {
+    .target = &g_target_config, .record_offset = AFFINE_UPDATER_RECORD_OFFSET,
+#ifdef AFFINE_RP2350_BOARD_OTP_ROW
+    .read_otp = boot_board_read_otp,
+#endif
+};
+#endif
+
 #define BOOT_IMAGE_SPAN (BOOT_RP2350_REGION_SIZE - FLASH_SECTOR_SIZE)
 _Static_assert(BOOT_UPDATER_UNIT == FLASH_PAGE_SIZE, "RP2350 page size");
 extern const uint8_t __flash_binary_end[];
@@ -135,6 +145,11 @@ int main(void)
     (void)save_and_disable_interrupts();
     watchdog_enable(8000U, false);
     const boot_updater_io_t io = {
+#ifdef AFFINE_UPDATER_PER_CHIP
+        .context = &board_update,
+        .prepare = boot_updater_board_prepare,
+        .overlay = boot_updater_board_overlay,
+#endif
         .expected = {g_target_config.target_id, g_target_config.board_id, g_target_config.flash_layout_id, 1U},
         .boot_size = BOOT_IMAGE_SPAN, .erase_size = FLASH_SECTOR_SIZE,
         .identity = identity, .read = read_boot, .erase = erase_boot, .program = program_boot,

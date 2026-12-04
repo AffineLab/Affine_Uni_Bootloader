@@ -1,16 +1,15 @@
 # RP2350 secure Arm reference port
 
-Standalone CMake project, `PICO_PLATFORM=rp2350-arm-s`. `AFFINE_RP2350_BOARD`
-selects `pico2` (default, SDK `PICO_BOARD=pico2`) or `rp2354` (RP2350 with
-2 MiB in-package flash, [boards/affine_rp2354.h](boards/affine_rp2354.h): 12 MHz
-crystal, no board pins used, so it also suits RP2354B). Both builds share the
-target, layout and USB identity and differ only in board ID.
-No RISC-V, Non-secure execution, core-1 launch, OTP access, hardware secure boot,
-partition-table provisioning, or bootloader self-update is implemented.
+The standalone CMake project uses `PICO_PLATFORM=rp2350-arm-s` and builds one
+image for Pico 2 and RP2354. It uses the Pico 2 SDK configuration and a common
+2 MiB contract. For legacy migration fixtures, disable
+`AFFINE_PER_CHIP_BOOTLOADER` and select `AFFINE_RP2350_BOARD=pico2` or `rp2354`.
+The RP2354 reference uses a 12 MHz crystal and no board pins.
+No RISC-V, Non-secure execution, core-1 launch, OTP writes, hardware secure boot,
+or partition-table provisioning is implemented.
 All identities are **proposals**: target R235 `0x52323335`, layout R23A
 `0x52323341`, boards Pico 2 R23P `0x52323350` and RP2354 R354 `0x52333534`,
-revision 1, USB `AFF1:52B4`. Metadata and security state record the board ID, so
-after switching between the two builds the application must be flashed again.
+revision 1, USB `AFF1:52B4`. Metadata and security state record the board ID.
 
 ## Dependencies and build
 
@@ -27,7 +26,7 @@ No signing/encryption/OTP command is invoked in the build.
 
 ```sh
 cmake -S targets/rp2350 -B build-rp2350 -G Ninja \
-  -DCMAKE_BUILD_TYPE=MinSizeRel -DAFFINE_RP2350_BOARD=pico2 \
+  -DCMAKE_BUILD_TYPE=MinSizeRel \
   -DPICO_SDK_PATH=/path/to/pico-sdk \
   -Dpicotool_DIR=/path/to/picotool-install/picotool
 cmake --build build-rp2350
@@ -172,3 +171,21 @@ erase. Cut power in body erase/program and while entry is being published.
 Expect BOOTSEL if ROM rejects the flash image and use manual BOOTSEL if it
 does not. XIP timing, watchdog margin, E10 and actual RP2354 flash behavior
 need board validation.
+
+## Provisioned RP2350 images
+
+Build `rp2350_bl_updater` for Pico 2 and RP2354. The common image uses the 2 MiB
+layout. The record at `0x1000014C` follows the ROM image definition inside
+the first sector. `tools/provision.py --board pico2` and `--board rp2354`
+stamp the BIN. Supply the generic UF2 with `--uf2` to stamp its corresponding
+block while preserving the E10 marker. Use manual BOOTSEL if automatic
+fallback cannot recover a torn entry. A cut between entry-sector erase and
+its final write loses both the entry and the board record. Use ROM BOOTSEL
+to install the stamped factory UF2 for the board.
+
+The optional `AFFINE_RP2350_BOARD_OTP_ROW` build setting supplies the start
+of an allocated 32-row slot. The ROM `rom_func_otp_access` read uses ECC
+with `IS_WRITE` clear. The loader uses the flash record if the ROM denies
+access or the record fails validation. No OTP rows are assigned by default.
+See pico-sdk `src/rp2_common/pico_bootrom/include/pico/bootrom.h`,
+`rom_func_otp_access`.
