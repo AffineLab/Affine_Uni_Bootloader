@@ -12,7 +12,7 @@ add_executable(${name} EXCLUDE_FROM_ALL main.c "${image}/updater_image.c"
     "${BOOT_ROOT}/src/boot_protocol.c" "${BOOT_ROOT}/src/boot_crypto.c")
 if(AFFINE_PER_CHIP_BOOTLOADER)
     target_sources(${name} PRIVATE "${BOOT_ROOT}/targets/common/boot_board_record.c"
-        "${BOOT_ROOT}/targets/common/boot_updater_board.c")
+        "${BOOT_ROOT}/targets/common/boot_updater_board.c" "${BOOT_ROOT}/targets/common/boot_legacy_identity.c")
     target_compile_definitions(${name} PRIVATE AFFINE_UPDATER_PER_CHIP=1)
     if(NOT AFFINE_RP2350_BOARD_OTP_ROW STREQUAL "")
         target_sources(${name} PRIVATE ../board_otp.c)

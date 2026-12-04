@@ -1,4 +1,5 @@
 #include "affine_esp_boot.h"
+#include "boot_target_ids.h"
 #include "esp_app_desc.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
@@ -6,8 +7,11 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+static const volatile uint32_t app_role[] = {BOOT_APP_TEST_MAGIC, BOOT_APP_TEST_VERSION, BOOT_TARGET_ID_ESP32S3};
+
 void app_main(void)
 {
+    (void)app_role[0];
     ESP_LOGI("affine-test", "Affine ESP32-S3 test app version %s",
              esp_app_get_description()->version);
 #if CONFIG_AFFINE_TEST_CRASH

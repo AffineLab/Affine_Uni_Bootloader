@@ -6,6 +6,7 @@ import zlib
 from types import SimpleNamespace
 
 import embed_updater_image as capsule
+from boot_ids import identity as ids
 
 
 def elf_fixture(stem, image, machine, base, entry, symbols):
@@ -40,7 +41,7 @@ def check_ch32(out):
     write = capsule.write_capsule
     out.mkdir(parents=True, exist_ok=True)
 
-    def fixture(name, variant, board=0x43323052):
+    def fixture(name, variant, board=ids("usbd", True)[1]):
         image = bytearray(1024)
         struct.pack_into("<I", image, 0, 0x2000006F)
         struct.pack_into("<I", image, 12, 256)
@@ -48,7 +49,7 @@ def check_ch32(out):
         struct.pack_into("<I", image, 4 + 59 * 4, 300 if variant == 2 else 256)
         struct.pack_into("<15I", image, 512, 0x08000000, 65536, 0x08006000, 32768,
                          0x0800E000, 8192, 0x20000000, 0x4F00, 4096, 2, 256,
-                         0x43323033, board, 1, 0x43323041)
+                         ids("usbd", True)[0], board, 1, ids("usbd", True)[2])
         symbols = [(b"g_target_config", 512, 60, 0x11)]
         for symbol, active in ((b"USB_LP_CAN1_RX0_IRQHandler", variant == 1),
                                (b"USBFS_IRQHandler", variant == 2)):
@@ -123,12 +124,12 @@ def check_arm(out):
         if at32:
             struct.pack_into("<I", image, (83 if variant == "otgfs1" else 93) * 4, 0x080001C1)
             config = (0x08000000, 262144, 0x08006000, 233472, 0x0803F000, 4096,
-                      0x20000000, 104448, 2048, 4, 256, 0x41343035, 0x41343052, 1, 0x41343041)
+                      0x20000000, 104448, 2048, 4, 256, *ids("otgfs1", True)[:2], 1, ids("otgfs1", True)[2])
         else:
             config = (0x08000000, 131072, 0x08006000, 40960 if keychip else 90112,
                       0x0801C000, 16384, 0x20000000, 32768, 8192, 16, 256,
-                      0x48353033, 0x4B434835 if keychip else 0x4C504835, 1,
-                      0x48354B43 if keychip else 0x48353041)
+                      *ids("keychip" if keychip else "linnea", True)[:2], 1,
+                      ids("keychip" if keychip else "linnea", True)[2])
         struct.pack_into("<15I", image, 512, *config)
         symbols = [
             (b"g_target_config", 0x08000200, 60, 0x12),

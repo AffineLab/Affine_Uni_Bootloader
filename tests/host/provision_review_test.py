@@ -22,15 +22,15 @@ def check_provision_review():
     f072[profile:profile + 4] = b"FRZ2"
     f072[-16:-12] = b"GRD2"
     f072 = lite_trailer(f072)
-    expect_refusal(f072, "monica_lite_r1", board_id=0x12345678)
+    expect_refusal(f072, "monica_lite_r1", board_id=0x00035678)
     expect_refusal(f072, "monica", board_id=provision.BOARDS["monica_lite_r1"][1])
     lite = provision.stamp(f072, "monica_lite_r1")
     assert lite[profile:profile + 8] == b"FRZ2LITE"
     expect_refusal(lite, "monica")
     expect_refusal(lite[:offset] + provision.placeholder(chip) + lite[offset + 64:], "monica")
-    custom = provision.stamp(f072, "monica", board_id=0x12345678)
+    custom = provision.stamp(f072, "monica", board_id=0x00035678)
     assert custom[profile:profile + 8] == b"FRZ2MONC"
-    assert struct.unpack_from("<I", custom, offset + 8)[0] == 0x12345678
+    assert struct.unpack_from("<I", custom, offset + 8)[0] == 0x00035678
 
     chip, offset = provision.CHIPS["stm32h503"]
     h503 = bytearray(0x800)

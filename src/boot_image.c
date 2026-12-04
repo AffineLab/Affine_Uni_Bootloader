@@ -1,4 +1,5 @@
 #include "boot_image.h"
+#include "boot_target_ids.h"
 
 #include <string.h>
 
@@ -165,8 +166,8 @@ bool boot_metadata_is_valid(const boot_target_config_t *cfg, const boot_metadata
     }
 
     if (metadata->board_id != cfg->board_id
-#if defined(AFFINE_PER_CHIP_BOARD)
-        && metadata->board_id != UINT32_MAX
+#if !defined(AFFINE_LEGACY_IDS)
+        && metadata->board_id != BOOT_BOARD_WILDCARD(cfg->target_id)
 #endif
        )
     {

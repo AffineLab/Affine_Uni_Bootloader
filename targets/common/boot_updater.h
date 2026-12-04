@@ -3,8 +3,9 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "boot_target_ids.h"
 
-#define BOOT_UPDATER_MAGIC 0x55424641UL
+#define BOOT_UPDATER_MAGIC BOOT_APP_UPDATER_MAGIC
 #define BOOT_UPDATER_VERSION 2U
 #define BOOT_UPDATER_UNIT 256U
 

@@ -7,38 +7,28 @@ import struct
 import zlib
 
 from patch_boot_guard import body_sum, lite_trailer
+from boot_ids import IDS, PRESETS, identity, target_id, wildcard
 
 MAGIC = 0x31445242
 RECORD = struct.Struct("<IHHIIIBBBBH34sI")
 TRANSPORT = {"usb": 1, "uart": 2, "dual": 3}
 # Target ID and file offset of each linker-reserved record.
-CHIPS = {
-    "stm32f072": (0x46303732, 0x7C0),
-    "stm32g431": (0x47343331, None),  # Immediately after the linked guard.
-    "stm32h503": (0x48353033, 0x260),
-    "at32f405": (0x41343035, 0x1E0),
-    "ch32v203": (0x43323033, 0x100),
-    "rp2350": (0x52323335, 0x14C),
-}
+CHIPS = {chip: (target_id(chip), offset) for chip, offset in {
+    "stm32f072": 0x7C0, "stm32g431": None, "stm32h503": 0x260,
+    "at32f405": 0x1E0, "ch32v203": 0x100, "rp2350": 0x14C,
+}.items()}
 F072_PROFILE = 0x7B8
-# chip, board ID, layout ID, USB controller, clock index
-BOARDS = {
-    "monica": ("stm32f072", 0x4D4F4E43, 0x46303741, 0, 0),
-    "monica_lite_r1": ("stm32f072", 0x4D4C5231, 0x46303741, 0, 0),
-    "mai": ("stm32g431", 0x4D414931, 0x47343341, 0, 0),
-    "linnea": ("stm32h503", 0x4C504835, 0x48353041, 0, 0),
-    "keychip": ("stm32h503", 0x4B434835, 0x48354B43, 0, 0),
-    "otgfs1": ("at32f405", 0x41343052, 0x41343041, 1, 0),
-    "otghs": ("at32f405", 0x41343052, 0x41343041, 2, 1),
-    "usbd": ("ch32v203", 0x43323052, 0x43323041, 1, 1),
-    "usbfs": ("ch32v203", 0x43323052, 0x43323041, 2, 1),
-    "pico2": ("rp2350", 0x52323350, 0x52323341, 0, 0),
-    "rp2354": ("rp2350", 0x52333534, 0x52323341, 0, 0),
-}
+# USB controller and clock are board properties, not ID assignments.
+_HARDWARE = {"otgfs1": (1, 0), "otghs": (2, 1), "usbd": (1, 1), "usbfs": (2, 1),
+             "monica_lite_v2": (1, 2), "monica_std_v2": (1, 2)}
+BOARDS = {name: (chip, *identity(name)[1:], *_HARDWARE.get(name, (0, 0)))
+          for name, (chip, _, _) in PRESETS.items() if chip in CHIPS}
+F8_LAYOUT = IDS["BOOT_LAYOUT_ID_C203_F8"]
 
+def placeholder(target, f8=False):
+    hint = F8_LAYOUT if f8 else 0xffffffff
+    return struct.pack("<IHHIII", MAGIC, 1, RECORD.size, target, 0xffffffff, hint) + b"\xff" * (RECORD.size - 20)
 
-def placeholder(target):
-    return struct.pack("<IHHI", MAGIC, 1, RECORD.size, target) + b"\xff" * (RECORD.size - 12)
 
 
 def record_offset(image, chip, allow_stamped=False):
@@ -47,7 +37,7 @@ def record_offset(image, chip, allow_stamped=False):
     found = []
     for offset in offsets:
         raw = image[offset:offset + RECORD.size]
-        if raw == placeholder(target) or (allow_stamped and len(raw) == RECORD.size and
+        if raw == placeholder(target) or (chip == "ch32v203" and raw == placeholder(target, f8=True)) or (allow_stamped and len(raw) == RECORD.size and
                 raw[:8] == placeholder(target)[:8] and struct.unpack_from("<I", raw, 60)[0] == zlib.crc32(raw[:60])):
             found.append(offset)
     if len(found) != 1:
@@ -66,7 +56,7 @@ def encode(preset, transport="usb", board_id=None, board_revision=1, request_gpi
     if preset == "monica" and board_id == BOARDS["monica_lite_r1"][1]:
         raise ValueError("select the Lite R1 preset for its board ID")
     board = default_board if board_id is None else board_id
-    if not 0 < board < 0xffffffff or not 0 < board_revision <= 0xffffffff:
+    if not (board >> 16 == target_id(chip) and board & 0xFFFF and board != wildcard(target_id(chip))) or not 0 < board_revision <= 0xffffffff:
         raise ValueError("invalid board ID or revision")
     uart = 0 if transport == "usb" else 1
     gpio = 1 if request_gpio == "pb1-active-high" else 0xffff
@@ -81,6 +71,8 @@ def stamp(image, preset, transport="usb", board_id=None, board_revision=1, reque
     if len(image) > limit:
         raise ValueError("not an unprovisioned per-chip BIN for the selected board")
     offset = record_offset(image, chip)
+    if chip == "ch32v203" and (image[offset:offset + RECORD.size] == placeholder(target_id(chip), f8=True)) != (BOARDS[preset][2] == F8_LAYOUT):
+        raise ValueError("CH32 C8 and F8 factory images are not interchangeable")
     if preset == "keychip" and image[offset + RECORD.size:offset + RECORD.size + 8] != b"KCP1\x01\0\0\0":
         raise ValueError("Keychip requires a signed, anti-rollback H503 image with production keys")
     data = bytearray(image)

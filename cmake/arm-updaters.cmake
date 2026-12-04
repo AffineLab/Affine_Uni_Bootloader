@@ -9,7 +9,7 @@ function(affine_add_arm_updater name cpu flash)
         set(sources "${flash}" ${protocol_sources}
             targets/stm32f072/blupdater/lite_migration.c
             targets/stm32f072/blupdater/lite_migration_app.c
-            "${common}/boot_board_record.c")
+            "${common}/boot_board_record.c" "${common}/boot_legacy_identity.c")
     else()
         set(entry "${common}/boot_updater_arm.c")
         set(platform_sources "${flash}" "${image}/updater_image.c")
@@ -30,7 +30,8 @@ function(affine_add_arm_updater name cpu flash)
     target_include_directories(${name} PRIVATE . include "${image}")
     if(NOT ARGV3 STREQUAL "LITE_MIGRATION")
         if(AFFINE_PER_CHIP_BOOTLOADER)
-            target_sources(${name} PRIVATE "${common}/boot_board_record.c" "${common}/boot_updater_board.c")
+            target_sources(${name} PRIVATE "${common}/boot_board_record.c" "${common}/boot_updater_board.c"
+                "${common}/boot_legacy_identity.c")
             target_compile_definitions(${name} PRIVATE AFFINE_UPDATER_PER_CHIP=1)
         endif()
     endif()

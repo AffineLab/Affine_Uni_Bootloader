@@ -9,6 +9,7 @@
 #include "freertos/task.h"
 #include "spi_flash_mmap.h"
 #include "targets/common/boot_updater_arm_identity.h"
+#include "targets/common/boot_legacy_identity.h"
 #include "updater_image.h"
 
 #include <stddef.h>
@@ -128,6 +129,9 @@ static bool identity(void *context, boot_updater_identity_t *out)
             const boot_target_config_t layout = {.app_base = record.app_base};
             if (boot_arm_metadata(&record, &layout, size, crc, 1U, out))
             {
+                (void)boot_legacy_translate(out);
+                if (out->board_id == BOOT_BOARD_WILDCARD(BOOT_TARGET_ID_ESP32S3))
+                    out->board_id = BOOT_BOARD_ID_ES3_WEACT_N16R8;
                 return true;
             }
         }

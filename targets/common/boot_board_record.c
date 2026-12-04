@@ -18,6 +18,7 @@ static const board_layout_t layouts[] = {
     {BOOT_TARGET_ID_STM32H503, BOOT_LAYOUT_ID_H503_KEYCHIP, 0xa000},
     {BOOT_TARGET_ID_AT32F405, BOOT_LAYOUT_ID_A405_A, 0x39000},
     {BOOT_TARGET_ID_CH32V203, BOOT_LAYOUT_ID_C203_A, 0x8000},
+    {BOOT_TARGET_ID_CH32V203, BOOT_LAYOUT_ID_C203_F8, 0x2f000},
     {BOOT_TARGET_ID_RP2350, BOOT_LAYOUT_ID_R235_A, 0x1f6000},
 };
 
@@ -42,6 +43,8 @@ static bool options_valid(const boot_board_record_t *record, uint32_t target, ui
             return false;
         }
         /* AT32 HS uses HEXT 12 MHz. CH32 index 1 is the existing 8 MHz HSE. */
+        if (record->layout_id == BOOT_LAYOUT_ID_C203_F8)
+            return record->usb_peripheral == 1U && record->clock == 2U;
         return record->clock == (target == BOOT_TARGET_ID_CH32V203 ? 1U : record->usb_peripheral - 1U);
     }
     return record->usb_peripheral == 0U && record->clock == 0U;
@@ -55,7 +58,7 @@ void boot_board_seal(boot_board_record_t *record)
 uint32_t boot_board_slot(const boot_board_record_t *record, uint32_t target, uint8_t peripheral)
 {
     if (record->magic != BOOT_BOARD_RECORD_MAGIC || record->format != BOOT_BOARD_RECORD_FORMAT ||
-        record->length != sizeof(*record) || record->board_id == 0U || record->board_id == BOOT_BOARD_ANY ||
+        record->length != sizeof(*record) || !boot_board_number_valid(target, record->board_id) ||
         record->board_revision == 0U ||
         boot_crc32_update(0U, record, offsetof(boot_board_record_t, crc32)) != record->crc32 ||
         !options_valid(record, target, peripheral))
@@ -105,6 +108,8 @@ bool boot_board_migrate(uint32_t target, uint32_t board, uint32_t layout,
         {BOOT_TARGET_ID_STM32H503, BOOT_BOARD_ID_KEYCHIP_H503, BOOT_LAYOUT_ID_H503_KEYCHIP, 1},
         {BOOT_TARGET_ID_AT32F405, BOOT_BOARD_ID_A405_REF, BOOT_LAYOUT_ID_A405_A, 2},
         {BOOT_TARGET_ID_CH32V203, BOOT_BOARD_ID_C203_REF, BOOT_LAYOUT_ID_C203_A, 2},
+        {BOOT_TARGET_ID_CH32V203, BOOT_BOARD_ID_MONICA_LITE_V2, BOOT_LAYOUT_ID_C203_F8, 1},
+        {BOOT_TARGET_ID_CH32V203, BOOT_BOARD_ID_MONICA_STD_V2, BOOT_LAYOUT_ID_C203_F8, 1},
         {BOOT_TARGET_ID_RP2350, BOOT_BOARD_ID_R235_PICO2, BOOT_LAYOUT_ID_R235_A, 1},
         {BOOT_TARGET_ID_RP2350, BOOT_BOARD_ID_R235_RP2354, BOOT_LAYOUT_ID_R235_A, 1},
     };
@@ -129,7 +134,7 @@ bool boot_board_migrate(uint32_t target, uint32_t board, uint32_t layout,
         if (target == BOOT_TARGET_ID_AT32F405 || target == BOOT_TARGET_ID_CH32V203)
         {
             out->usb_peripheral = variant;
-            out->clock = target == BOOT_TARGET_ID_AT32F405 ? variant - 1U : 1U;
+            out->clock = target == BOOT_TARGET_ID_AT32F405 ? variant - 1U : layout == BOOT_LAYOUT_ID_C203_F8 ? 2U : 1U;
         }
         boot_board_seal(out);
         return true;

@@ -11,6 +11,7 @@
 #include "sim_os.h"
 
 #include "bootloader.h"
+#include "boot_target_ids.h"
 #include "boot_platform.h"
 #include "boot_security.h"
 #if defined(AFFINE_PER_CHIP_BOARD)
@@ -34,10 +35,10 @@ static const boot_target_config_t g_cfg = {
     .erase_size = 0x2000UL,
     .write_size = 8UL,
     .max_chunk_size = 256UL,
-    .target_id = 0x47343331UL,
-    .board_id = 0x4D414931UL,
+    .target_id = BOOT_TARGET_ID_STM32G431,
+    .board_id = BOOT_BOARD_ID_MAI_G431,
     .board_revision = 1UL,
-    .flash_layout_id = 0x47343341UL,
+    .flash_layout_id = BOOT_LAYOUT_ID_G431_A,
 };
 
 static uint8_t *g_flash;
@@ -367,7 +368,53 @@ int main(int argc, char **argv)
     }
     CHECK(g_jumps == 0 && g_erase_calls == 0 && g_data_writes == 0);
     configured = true;
+
+    boot_target_config_t legacy = g_cfg;
+    legacy.target_id = LEGACY_BOOT_TARGET_ID_STM32G431;
+    legacy.board_id = LEGACY_BOOT_BOARD_ID_MAI_G431;
+    legacy.flash_layout_id = LEGACY_BOOT_LAYOUT_ID_G431_A;
+    for (uint32_t copy = 0; copy < boot_metadata_copy_count(&g_cfg); ++copy)
+    {
+        boot_metadata_t *installed = (boot_metadata_t *)(uintptr_t)copy_addr(copy);
+        installed->target_id = legacy.target_id;
+        installed->board_id = legacy.board_id;
+        installed->flash_layout_id = legacy.flash_layout_id;
+        boot_metadata_update_crc(installed);
+        boot_security_state_prepare(&legacy,
+            (boot_security_state_t *)(uintptr_t)boot_security_state_copy_address(&legacy, copy), 99U);
+    }
     reset_ctx(false);
+    bootloader_try_boot_app(&g_ctx);
+    CHECK(g_jumps == 0 && !boot_security_state_select_valid(&g_cfg, &st));
+    CHECK(!boot_metadata_select_valid(&g_cfg, &md.metadata));
+    boot_begin_request_t incompatible = {legacy.target_id, legacy.board_id, legacy.flash_layout_id, img_len, crc, 1};
+    xsend(BOOT_OP_BEGIN, &incompatible, sizeof(incompatible));
+    CHECK(last_error() == BOOT_ERR_BAD_TARGET && g_erase_calls == 0);
+    incompatible.target_id = g_cfg.target_id;
+    incompatible.flash_layout_id = g_cfg.flash_layout_id;
+    incompatible.board_id = BOOT_BOARD_WILDCARD(BOOT_TARGET_ID_STM32H503);
+    xsend(BOOT_OP_BEGIN, &incompatible, sizeof(incompatible));
+    CHECK(last_error() == BOOT_ERR_BAD_TARGET && g_erase_calls == 0);
+    incompatible.board_id = UINT32_MAX;
+    xsend(BOOT_OP_BEGIN, &incompatible, sizeof(incompatible));
+    CHECK(last_error() == BOOT_ERR_BAD_TARGET && g_erase_calls == 0);
+    begin(NULL, img_len, crc, 0, 0);
+    CHECK(last_error() == 0 && send_data(img, img_len) == 0);
+    commit(img_len, crc);
+    CHECK(last_error() == 0 && boot_security_state_select_valid(&g_cfg, &st) && st.rollback_floor_version == 0);
+
+    reset_ctx(false);
+    img[64] ^= 1; /* Break the test app marker in an otherwise valid app. */
+    incompatible.board_id = BOOT_BOARD_WILDCARD(g_cfg.target_id);
+    incompatible.image_crc32 = boot_crc32_update(0, img, img_len);
+    xsend(BOOT_OP_BEGIN, &incompatible, sizeof(incompatible));
+    CHECK(last_error() == 0 && send_data(img, img_len) == 0);
+    commit(img_len, incompatible.image_crc32);
+    CHECK(last_error() == BOOT_ERR_BAD_TARGET);
+    img[64] ^= 1;
+
+    reset_ctx(false);
+    g_erase_calls = 0;
     boot_manifest_t wildcard;
     memcpy(&wildcard, load("wildcard.manifest", &mlen), sizeof(wildcard));
     begin(&wildcard, img_len, crc, 0, 0);
@@ -381,7 +428,7 @@ int main(int argc, char **argv)
     CHECK(send_data(img, img_len) == 0);
     commit(img_len, crc);
     CHECK(last_error() == 0 && last_status() == BOOT_STATUS_COMMITTED);
-    CHECK(((boot_metadata_t *)(uintptr_t)copy_addr(0))->board_id == BOOT_BOARD_ANY);
+    CHECK(((boot_metadata_t *)(uintptr_t)copy_addr(0))->board_id == BOOT_BOARD_WILDCARD(g_cfg.target_id));
     reset_ctx(false);
     bootloader_try_boot_app(&g_ctx);
     CHECK(g_jumps == 1);

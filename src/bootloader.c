@@ -5,9 +5,7 @@
 #include "boot_platform.h"
 #include "boot_policy.h"
 #include "boot_security.h"
-#if defined(AFFINE_PER_CHIP_BOARD)
 #include "boot_board_record.h"
-#endif
 
 #define BOOT_DEFERRED_ACTION_DELAY_MS 100U
 /* Longest quiet gap inside one frame. Well above the gaps of a frame sent in
@@ -83,7 +81,7 @@ static void bootloader_prepare_metadata(bootloader_t *ctx, boot_metadata_t *meta
     metadata->magic = BOOT_METADATA_MAGIC;
     metadata->format_version = BOOT_METADATA_FORMAT_VERSION;
     metadata->target_id = cfg->target_id;
-#if defined(AFFINE_PER_CHIP_BOARD)
+#if !defined(AFFINE_LEGACY_IDS)
     metadata->board_id = ctx->metadata_shadow.board_id;
 #else
     metadata->board_id = cfg->board_id;
@@ -481,8 +479,8 @@ static boot_error_t bootloader_begin_session(bootloader_t *ctx, const boot_begin
 
     if ((req->target_id != cfg->target_id) ||
         (req->board_id != cfg->board_id
-#if defined(AFFINE_PER_CHIP_BOARD)
-         && req->board_id != BOOT_BOARD_ANY
+#if !defined(AFFINE_LEGACY_IDS)
+         && req->board_id != BOOT_BOARD_WILDCARD(cfg->target_id)
 #endif
         ) ||
         (req->flash_layout_id != cfg->flash_layout_id))
@@ -521,7 +519,7 @@ static boot_error_t bootloader_begin_session(bootloader_t *ctx, const boot_begin
     ctx->last_error = BOOT_ERR_NONE;
     memset(&ctx->metadata_shadow, 0, sizeof(ctx->metadata_shadow));
 
-#if defined(AFFINE_PER_CHIP_BOARD)
+#if !defined(AFFINE_LEGACY_IDS)
     /* Store the signed board binding verbatim, including the wildcard. */
     ctx->metadata_shadow.board_id = req->board_id;
 #endif
@@ -656,6 +654,27 @@ static boot_error_t bootloader_write_data(bootloader_t *ctx, const uint8_t *payl
     return BOOT_ERR_NONE;
 }
 
+#if !defined(AFFINE_LEGACY_IDS)
+static bool wildcard_application(const boot_metadata_t *metadata)
+{
+    const uint32_t *app = (const uint32_t *)(uintptr_t)metadata->app_base;
+    const uint32_t words = metadata->image_size / sizeof(*app);
+    for (uint32_t i = 0U; i + 3U <= words; ++i)
+    {
+        if (i % 256U == 0U) boot_platform_watchdog_kick();
+        if (app[i + 2U] != metadata->target_id) continue;
+        if (app[i] == BOOT_APP_TEST_MAGIC && app[i + 1U] == BOOT_APP_TEST_VERSION) return true;
+        if (app[i] == BOOT_APP_UPDATER_MAGIC && app[i + 1U] == 2U && i + 29U <= words)
+        {
+            const uint32_t zero = 0U;
+            const uint32_t crc = boot_crc32_update(0U, &app[i], 112U);
+            if (boot_crc32_update(crc, &zero, sizeof(zero)) == app[i + 28U]) return true;
+        }
+    }
+    return false;
+}
+#endif
+
 static boot_error_t bootloader_commit_session(bootloader_t *ctx, const boot_commit_request_t *req)
 {
     boot_metadata_t metadata;
@@ -690,6 +709,10 @@ static boot_error_t bootloader_commit_session(bootloader_t *ctx, const boot_comm
     }
 
     bootloader_prepare_metadata(ctx, &metadata);
+#if !defined(AFFINE_LEGACY_IDS)
+    if (metadata.board_id == BOOT_BOARD_WILDCARD(metadata.target_id) && !wildcard_application(&metadata))
+        return BOOT_ERR_BAD_TARGET;
+#endif
 
     {
         const boot_error_t sec_err = boot_security_finalize_metadata(&metadata);
@@ -714,6 +737,13 @@ static boot_error_t bootloader_commit_session(bootloader_t *ctx, const boot_comm
         bootloader_security_state_with_floor(boot_platform_target(), &new_security_state, floor_version);
         security_state_to_store = &new_security_state;
     }
+#if !defined(AFFINE_LEGACY_IDS)
+    else if (!boot_security_state_select_valid(boot_platform_target(), &current_security_state))
+    {
+        bootloader_security_state_with_floor(boot_platform_target(), &new_security_state, 0U);
+        security_state_to_store = &new_security_state;
+    }
+#endif
 
     ctx->status = BOOT_STATUS_VERIFYING;
     if (bootloader_verify_metadata_image(ctx, &metadata, security_state_to_store, &verify_rsp) != BOOT_ERR_NONE)
@@ -801,8 +831,10 @@ static void bootloader_handle_frame(bootloader_t *ctx, const boot_decoded_frame_
             rsp.slot_size = cfg->app_size;
             rsp.max_chunk_size = cfg->max_chunk_size;
             rsp.capabilities = boot_security_capabilities();
-#if defined(AFFINE_PER_CHIP_BOARD)
+#if !defined(AFFINE_LEGACY_IDS)
             rsp.capabilities |= BOOT_BOARD_RECORD_CAP;
+#endif
+#if defined(AFFINE_PER_CHIP_BOARD)
             if (!boot_board_configured())
             {
                 rsp.capabilities |= BOOT_BOARD_UNPROVISIONED_CAP;
@@ -839,8 +871,10 @@ static void bootloader_handle_frame(bootloader_t *ctx, const boot_decoded_frame_
             rsp.write_size = cfg->write_size;
             rsp.max_chunk_size = cfg->max_chunk_size;
             rsp.capabilities = boot_security_capabilities();
-#if defined(AFFINE_PER_CHIP_BOARD)
+#if !defined(AFFINE_LEGACY_IDS)
             rsp.capabilities |= BOOT_BOARD_RECORD_CAP;
+#endif
+#if defined(AFFINE_PER_CHIP_BOARD)
             if (!boot_board_configured())
             {
                 rsp.capabilities |= BOOT_BOARD_UNPROVISIONED_CAP;

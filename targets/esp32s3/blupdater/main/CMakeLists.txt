@@ -1,6 +1,6 @@
 get_filename_component(BOOT_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../../.." ABSOLUTE)
 idf_component_register(SRCS "main.c"
-    "${BOOT_ROOT}/targets/common/boot_updater.c"
+    "${BOOT_ROOT}/targets/common/boot_updater.c" "${BOOT_ROOT}/targets/common/boot_legacy_identity.c"
     "${BOOT_ROOT}/src/boot_protocol.c" "${BOOT_ROOT}/src/boot_crypto.c"
     PRIV_INCLUDE_DIRS "${BOOT_ROOT}" "${BOOT_ROOT}/include"
     REQUIRES affine_esp_boot app_update bootloader_support esp_mm esp_system spi_flash)

@@ -1,3 +1,4 @@
+#define AFFINE_MIGRATION_IDS 1
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -6,6 +7,7 @@
 #include "boot_protocol.h"
 #include "boot_target_ids.h"
 #include "targets/common/boot_updater_board.h"
+#include "targets/common/boot_legacy_identity.h"
 #include "targets/common/blupdater/stm32_identity.h"
 #include "targets/stm32f072/blupdater/legacy_monica.h"
 #include "targets/stm32f072/guard_trailer.h"
@@ -106,6 +108,8 @@ static void migration_table(void)
         {BOOT_TARGET_ID_STM32H503, BOOT_BOARD_ID_KEYCHIP_H503, BOOT_LAYOUT_ID_H503_KEYCHIP, 1},
         {BOOT_TARGET_ID_AT32F405, BOOT_BOARD_ID_A405_REF, BOOT_LAYOUT_ID_A405_A, 2},
         {BOOT_TARGET_ID_CH32V203, BOOT_BOARD_ID_C203_REF, BOOT_LAYOUT_ID_C203_A, 2},
+        {BOOT_TARGET_ID_CH32V203, BOOT_BOARD_ID_MONICA_LITE_V2, BOOT_LAYOUT_ID_C203_F8, 1},
+        {BOOT_TARGET_ID_CH32V203, BOOT_BOARD_ID_MONICA_STD_V2, BOOT_LAYOUT_ID_C203_F8, 1},
         {BOOT_TARGET_ID_RP2350, BOOT_BOARD_ID_R235_PICO2, BOOT_LAYOUT_ID_R235_A, 1},
         {BOOT_TARGET_ID_RP2350, BOOT_BOARD_ID_R235_RP2354, BOOT_LAYOUT_ID_R235_A, 1},
     };
@@ -132,6 +136,38 @@ static void migration_table(void)
         assert(!boot_board_migrate(cfg.target_id, 0x1234, cases[i].layout, 1, &record));
         assert(!boot_board_migrate(cfg.target_id, cases[i].board, 0x1234, 1, &record));
     }
+}
+
+static void legacy_ids(void)
+{
+#define CHECK_MAPPING(chip, board_name, layout_name) do { \
+    boot_updater_identity_t entry = {LEGACY_BOOT_TARGET_ID_##chip, LEGACY_BOOT_BOARD_ID_##board_name, \
+                                    LEGACY_BOOT_LAYOUT_ID_##layout_name, 3}; \
+    assert(boot_legacy_translate(&entry)); \
+    assert(entry.target_id == BOOT_TARGET_ID_##chip && entry.board_id == BOOT_BOARD_ID_##board_name && \
+           entry.layout_id == BOOT_LAYOUT_ID_##layout_name && entry.variant == 3); \
+    assert(!boot_legacy_translate(&entry)); \
+} while (0)
+    CHECK_MAPPING(STM32G431, MAI_G431, G431_A);
+    CHECK_MAPPING(STM32H503, LP_H503, H503_A);
+    CHECK_MAPPING(STM32H503, KEYCHIP_H503, H503_KEYCHIP);
+    CHECK_MAPPING(STM32F072, MONICA_NFC, F072_A);
+    CHECK_MAPPING(STM32F072, MONICA_LITE_R1, F072_A);
+    CHECK_MAPPING(AT32F405, A405_REF, A405_A);
+    CHECK_MAPPING(RP2350, R235_PICO2, R235_A);
+    CHECK_MAPPING(RP2350, R235_RP2354, R235_A);
+    CHECK_MAPPING(CH32V203, C203_REF, C203_A);
+    CHECK_MAPPING(CH32V203, MONICA_LITE_V2, C203_F8);
+    CHECK_MAPPING(CH32V203, MONICA_STD_V2, C203_F8);
+    CHECK_MAPPING(ESP32S3, ES3_WEACT_N16R8, ES3_A);
+    CHECK_MAPPING(STM32F401, F401_REF, F401_A);
+#undef CHECK_MAPPING
+    boot_updater_identity_t mixed = {LEGACY_BOOT_TARGET_ID_STM32H503, LEGACY_BOOT_BOARD_ID_KEYCHIP_H503,
+                                    LEGACY_BOOT_LAYOUT_ID_H503_A, 1};
+    assert(!boot_legacy_translate(&mixed));
+    assert(!boot_board_number_valid(BOOT_TARGET_ID_STM32F072, BOOT_BOARD_WILDCARD(BOOT_TARGET_ID_STM32F072)));
+    assert(!boot_board_number_valid(BOOT_TARGET_ID_STM32F072, BOOT_BOARD_ID_MAI_G431));
+    assert(!boot_board_number_valid(BOOT_TARGET_ID_STM32F072, BOOT_TARGET_ID_STM32F072 << 16));
 }
 
 static void check_f072_fingerprints(int argc, char **argv)
@@ -168,7 +204,8 @@ static void check_policy_and_offsets(void)
     const boot_target_config_t h503 = {.target_id = BOOT_TARGET_ID_STM32H503};
     const boot_target_config_t g431 = {.target_id = BOOT_TARGET_ID_STM32G431};
     boot_updater_identity_t current = {h503.target_id, BOOT_BOARD_ID_KEYCHIP_H503, BOOT_LAYOUT_ID_H503_KEYCHIP, 1};
-    boot_updater_header_t header = {.identity = {h503.target_id, BOOT_BOARD_ANY, 0, 0}, .image_size = SPAN};
+    boot_updater_header_t header = {.identity = {h503.target_id, BOOT_ID_WILDCARD(h503.target_id),
+                                                BOOT_ID_WILDCARD(h503.target_id), 0}, .image_size = SPAN};
     boot_board_record_t record = {.magic = BOOT_BOARD_RECORD_MAGIC, .board_id = h503.target_id};
     bool keep = false;
     board.target = &h503;
@@ -176,13 +213,15 @@ static void check_policy_and_offsets(void)
     memcpy(replacement + board.record_offset, &record, sizeof(record));
     memset(flash, 0xff, SPAN);
     assert(!boot_updater_board_prepare(&io, &current, &header, replacement, &keep));
-    current.board_id = BOOT_BOARD_ANY;
+    current.board_id = BOOT_BOARD_WILDCARD(h503.target_id);
     assert(!boot_updater_board_prepare(&io, &current, &header, replacement, &keep));
 
     board.target = &g431;
     board.record_offset = 0x3e0; /* Straddles a staging-unit boundary. */
     current = (boot_updater_identity_t){g431.target_id, BOOT_BOARD_ID_MAI_G431, BOOT_LAYOUT_ID_G431_A, 1};
     header.identity.target_id = g431.target_id;
+    header.identity.board_id = BOOT_ID_WILDCARD(g431.target_id);
+    header.identity.layout_id = BOOT_ID_WILDCARD(g431.target_id);
     const uint32_t stamp[] = {0x44524147, SPAN - 0x3e0, 0};
     memset(replacement, 0, SPAN);
     memcpy(replacement + 0x1d8, stamp, sizeof(stamp));
@@ -192,6 +231,9 @@ static void check_policy_and_offsets(void)
     record.board_revision = 19;
     boot_board_seal(&record);
     memcpy(flash + 0x390, &record, sizeof(record)); /* Installed guard has a different extent. */
+    header.identity.layout_id = 0U;
+    assert(!boot_updater_board_prepare(&io, &current, &header, replacement, &keep));
+    header.identity.layout_id = BOOT_ID_WILDCARD(g431.target_id);
     assert(boot_updater_board_prepare(&io, &current, &header, replacement, &keep));
     assert(!keep && board.record.board_revision == 19);
     memcpy(expected, replacement, SPAN);
@@ -219,7 +261,7 @@ static void check_default_entry_cut(void)
     memcpy(replacement + offset, &record, sizeof(record));
     boot_updater_header_t h = {
         .magic = BOOT_UPDATER_MAGIC, .version = BOOT_UPDATER_VERSION,
-        .identity = {at32.target_id, BOOT_BOARD_ANY, 0, 0},
+        .identity = {at32.target_id, BOOT_ID_WILDCARD(at32.target_id), BOOT_ID_WILDCARD(at32.target_id), 0},
         .boot_size = SPAN, .erase_size = ERASE, .image_size = SPAN
     };
     boot_sha256_context_t sha;
@@ -239,6 +281,7 @@ static void check_default_entry_cut(void)
 
 int main(int argc, char **argv)
 {
+    legacy_ids();
     check_f072_fingerprints(argc, argv);
     check_policy_and_offsets();
     check_default_entry_cut();
@@ -266,7 +309,7 @@ int main(int argc, char **argv)
 
     boot_updater_header_t h = {
         .magic = BOOT_UPDATER_MAGIC, .version = BOOT_UPDATER_VERSION,
-        .identity = {config.target_id, BOOT_BOARD_ANY, 0, 0},
+        .identity = {config.target_id, BOOT_ID_WILDCARD(config.target_id), BOOT_ID_WILDCARD(config.target_id), 0},
         .boot_size = SPAN, .erase_size = ERASE, .image_size = SPAN
     };
     boot_sha256_context_t sha;
@@ -290,7 +333,7 @@ int main(int argc, char **argv)
     /* An independently marked Lite guard must survive even a record bearing
        Monica's ID (or a custom ID). That decision cannot rely on the name. */
     memcpy(&record, previous + RECORD_OFFSET, sizeof(record));
-    record.board_id = 0x00614233;
+    record.board_id = 0x00034233;
     boot_board_seal(&record);
     memcpy(flash + RECORD_OFFSET, &record, sizeof(record));
     memcpy(flash + F072_GUARD_PROFILE_OFFSET, lite_profile, sizeof(lite_profile));
@@ -301,7 +344,7 @@ int main(int argc, char **argv)
     boot_board_seal(&record);
     memcpy(previous + RECORD_OFFSET, &record, sizeof(record));
     memcpy(expected + RECORD_OFFSET, &record, sizeof(record));
-    identity.board_id = BOOT_BOARD_ANY;
+    identity.board_id = BOOT_BOARD_WILDCARD(config.target_id);
     const unsigned int total = (SPAN / ERASE - 1) * (1 + ERASE / BOOT_UPDATER_UNIT);
     for (cut = 1; cut <= total; ++cut)
     {

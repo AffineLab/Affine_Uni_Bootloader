@@ -14,7 +14,11 @@ from embed_updater_image import inspect, qualified_per_chip
 
 def check(directory, variant):
     directory = pathlib.Path(directory)
-    stem = directory / ("ch32v203_bl_updater" if variant == "merged" else f"ch32v203_bl_updater_{variant}")
+    options = cache_values(directory, "AFFINE_")
+    if options.get("AFFINE_CH32_F8") == "ON":
+        stem = directory / "ch32v203_f8_bl_updater"
+    else:
+        stem = directory / ("ch32v203_bl_updater" if variant == "merged" else f"ch32v203_bl_updater_{variant}")
     symbols, loads = elf_addresses(stem.with_suffix(".elf"), 243)
     binary = stem.with_suffix(".bin").read_bytes()
     require(symbols["_start"] == 0x6000 and symbols["_vector_base"] == 0x6004, "app entry/vector alias")
@@ -39,7 +43,7 @@ def check(directory, variant):
             "software interrupt frames require hardware stacking off")
     require(struct.unpack_from("<I", binary, 4 + 14 * 4)[0] == symbols["SW_Handler"], "M-mode SW handler missing")
     boot = directory / "bootloader_ch32v203"
-    if cache_values(directory, "AFFINE_").get("AFFINE_PER_CHIP_BOOTLOADER") == "ON":
+    if options.get("AFFINE_PER_CHIP_BOOTLOADER") == "ON":
         replacement, identity, geometry = qualified_per_chip(SimpleNamespace(
             target="ch32v203", bin=boot.with_suffix(".bin"), elf=boot.with_suffix(".elf"), variant=variant))
         check_linked_capsule(binary, symbols, 0x6000, replacement, identity, geometry, None)

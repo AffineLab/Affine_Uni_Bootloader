@@ -8,7 +8,12 @@ __attribute__((section(".board_record"), used))
 const boot_board_record_t g_image_board_record = {
     .magic = BOOT_BOARD_RECORD_MAGIC, .format = BOOT_BOARD_RECORD_FORMAT,
     .length = BOOT_BOARD_RECORD_SIZE, .board_id = AFFINE_BOARD_CHIP,
-    .board_revision = UINT32_MAX, .layout_id = UINT32_MAX,
+    .board_revision = UINT32_MAX,
+#if defined(AFFINE_CH32_F8)
+    .layout_id = BOOT_LAYOUT_ID_C203_F8,
+#else
+    .layout_id = UINT32_MAX,
+#endif
     .transport = UINT8_MAX, .usb_peripheral = UINT8_MAX,
     .uart_pins = UINT8_MAX, .clock = UINT8_MAX, .request_gpio = UINT16_MAX,
     .reserved = { [0 ... 33] = UINT8_MAX }, .crc32 = UINT32_MAX
@@ -50,6 +55,9 @@ void boot_board_init(void)
     g_board_target = *(const volatile boot_target_config_t *)&g_target_config;
     provisioned = size != 0U && boot_board_layout_enabled(AFFINE_BOARD_CHIP, active_record.layout_id,
                                                         AFFINE_H503_KEYCHIP_ENABLED != 0);
+#if AFFINE_BOARD_CHIP == BOOT_TARGET_ID_CH32V203
+    provisioned = provisioned && active_record.layout_id == g_target_config.flash_layout_id;
+#endif
     if (provisioned)
     {
         g_board_target.app_size = size;

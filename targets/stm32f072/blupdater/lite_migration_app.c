@@ -2,6 +2,7 @@
 #include "lite_restart.h"
 #include "targets/common/boot_updater_arm.h"
 #include "targets/common/boot_updater_arm_identity.h"
+#include "targets/common/boot_legacy_identity.h"
 
 #include <string.h>
 
@@ -19,6 +20,7 @@ void updater_main(void)
     updater_watchdog();
     if (boot_arm_metadata(&metadata, &g_target_config, size, boot_crc32_update(0, app, size), 0, &identity))
     {
+        (void)boot_legacy_translate(&identity);
         const bool erase = f072_lite_migration_page(boot, &identity, &offset);
         if (erase)
         {
