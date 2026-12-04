@@ -4,21 +4,36 @@ function(affine_add_arm_updater name cpu flash)
     set(common "${CMAKE_CURRENT_SOURCE_DIR}/targets/common")
     set(image "${${name}_IMAGE_DIR}")
     set(linker "${CMAKE_CURRENT_BINARY_DIR}/${name}.ld")
-    set(platform_sources "${flash}" "${image}/updater_image.c")
     set(protocol_sources src/boot_protocol.c src/boot_crypto.c)
-    # Input order affects addresses in the linked updater BIN.
-    if(ARGV3 STREQUAL "CORE_FIRST")
-        set(sources ${protocol_sources} ${platform_sources})
+    if(ARGV3 STREQUAL "LITE_MIGRATION")
+        set(sources "${flash}" ${protocol_sources}
+            targets/stm32f072/blupdater/lite_migration.c
+            targets/stm32f072/blupdater/lite_migration_app.c
+            "${common}/boot_board_record.c")
     else()
-        set(sources ${platform_sources} ${protocol_sources})
+        set(entry "${common}/boot_updater_arm.c")
+        set(platform_sources "${flash}" "${image}/updater_image.c")
+        # Input order affects addresses in the linked updater BIN.
+        if(ARGV3 STREQUAL "CORE_FIRST")
+            set(sources ${protocol_sources} ${platform_sources})
+        else()
+            set(sources ${platform_sources} ${protocol_sources})
+        endif()
+        list(PREPEND sources "${common}/boot_updater.c")
     endif()
     configure_file("${common}/blupdater/arm.ld.in" "${linker}" @ONLY)
     add_executable(${name} EXCLUDE_FROM_ALL
-        "${common}/boot_updater_arm.c"
+        ${entry}
         "${common}/boot_updater_arm_startup.c"
         "${common}/freestanding_memory.c"
-        "${common}/boot_updater.c" ${sources})
+        ${sources})
     target_include_directories(${name} PRIVATE . include "${image}")
+    if(NOT ARGV3 STREQUAL "LITE_MIGRATION")
+        if(AFFINE_PER_CHIP_BOOTLOADER)
+            target_sources(${name} PRIVATE "${common}/boot_board_record.c" "${common}/boot_updater_board.c")
+            target_compile_definitions(${name} PRIVATE AFFINE_UPDATER_PER_CHIP=1)
+        endif()
+    endif()
     target_compile_options(${name} PRIVATE ${cpu} -Os -ffreestanding -fno-builtin
         -ffunction-sections -fdata-sections -fno-unwind-tables -fno-asynchronous-unwind-tables
         -Wall -Wextra -Werror)
@@ -34,6 +49,9 @@ endfunction()
 if(AFFINE_BUILD_AT32F405)
     set(variant "${AFFINE_BOOT_AT32_USB}")
     set(updater "at32f405_bl_updater_${variant}")
+    if(AFFINE_PER_CHIP_BOOTLOADER)
+        set(updater at32f405_bl_updater)
+    endif()
     affine_platform_updater_capsule(${updater} TARGET at32f405 BOOT bootloader_at32f405
         BINARY "${CMAKE_CURRENT_BINARY_DIR}/bootloader_at32f405.bin" ELF $<TARGET_FILE:bootloader_at32f405>
         PREFIX AFFINE_AT32_UPDATER VARIANT "${variant}")
@@ -59,6 +77,9 @@ if(AFFINE_BUILD_STM32H503)
         set(UPDATER_SLOT 88K)
         set(variant linnea)
         set(updater stm32h503_bl_updater)
+    endif()
+    if(AFFINE_PER_CHIP_BOOTLOADER)
+        set(UPDATER_SLOT 40K)
     endif()
     affine_platform_updater_capsule(${updater} TARGET stm32h503 BOOT bootloader_stm32h503
         BINARY "${CMAKE_CURRENT_BINARY_DIR}/bootloader_stm32h503.bin" ELF $<TARGET_FILE:bootloader_stm32h503>

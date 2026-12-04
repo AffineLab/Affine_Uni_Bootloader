@@ -4,10 +4,11 @@ import re
 import shutil
 import struct
 import subprocess
+from types import SimpleNamespace
 
 from check_platform_capsule import cache_values, check_linked_capsule
 from elf32 import read_elf, require
-from embed_updater_image import bind_image, inspect_arm
+from embed_updater_image import bind_image, inspect_arm, qualified_per_chip
 
 
 def check_ram_branches(elf, lo, hi):
@@ -34,13 +35,16 @@ def check_ram_branches(elf, lo, hi):
 def check(directory, target, variant):
     directory = pathlib.Path(directory)
     at32 = target == "at32f405"
+    per_chip = cache_values(directory, "AFFINE_").get("AFFINE_PER_CHIP_BOOTLOADER") == "ON"
     name = f"at32f405_bl_updater_{variant}" if at32 else "stm32h503_bl_updater" + ("_keychip" if variant == "keychip" else "")
+    if per_chip and at32:
+        name = "at32f405_bl_updater"
     stem = directory / name
     data, header, entries, loads = read_elf(stem.with_suffix(".elf"), 40)
     symbols = {name: entry[0] for name, entry in entries.items()}
     binary = stem.with_suffix(".bin").read_bytes()
     request = 0x20019700 if at32 else 0x20007F00
-    limit = 233472 if at32 else 40960 if variant == "keychip" else 90112
+    limit = 233472 if at32 else 40960 if per_chip or variant == "keychip" else 90112
     require(0 < len(binary) <= limit and len(binary) % 16 == 0, "slot/write alignment")
     require(symbols["updater_vectors"] == 0x08006000, "app vector base")
     sp, reset, nmi = struct.unpack_from("<3I", binary)
@@ -67,6 +71,12 @@ def check(directory, target, variant):
     require(vtor_store and f"{symbols['ram_vectors']:08x}" in body,
             "startup does not install SRAM VTOR")
     boot = directory / f"bootloader_{target}"
+    if per_chip:
+        replacement, identity, geometry = qualified_per_chip(SimpleNamespace(
+            target=target, bin=boot.with_suffix(".bin"), elf=boot.with_suffix(".elf"), variant=variant))
+        check_linked_capsule(binary, symbols, 0x08006000, replacement, identity, geometry, None)
+        print(f"PASS {name}: BIN={len(binary)}, slot={limit}, headroom={limit-len(binary)}, SRAM={lo:#x}..{hi:#x}")
+        return
     replacement, identity, geometry = inspect_arm(boot.with_suffix(".bin"), boot.with_suffix(".elf"), target)
     require(identity[3] == (2 if variant == "otghs" else 1), "USB variant")
     if not at32:

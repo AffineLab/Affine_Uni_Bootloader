@@ -4,6 +4,9 @@ function(affine_platform_updater_capsule name)
     set(image_dir "${CMAKE_CURRENT_BINARY_DIR}/${name}-image")
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set(args --target "${capsule_TARGET}" --bin "${capsule_BINARY}" --out "${image_dir}")
+    if(AFFINE_PER_CHIP_BOOTLOADER)
+        list(APPEND args --per-chip)
+    endif()
     set(deps "${capsule_BINARY}")
     if(capsule_ELF)
         list(APPEND args --elf "${capsule_ELF}")
@@ -36,7 +39,7 @@ function(affine_platform_updater_capsule name)
         OUTPUT "${image_dir}/updater_image.c" "${image_dir}/updater_image.h"
         COMMAND Python3::Interpreter "${root}/tools/embed_updater_image.py" ${args}
         DEPENDS ${deps} "${root}/tools/embed_updater_image.py" "${root}/tools/elf32.py"
-            "${root}/tools/patch_boot_guard.py"
+            "${root}/tools/patch_boot_guard.py" "${root}/tools/provision.py"
         VERBATIM)
     set(${name}_IMAGE_DIR "${image_dir}" PARENT_SCOPE)
 endfunction()

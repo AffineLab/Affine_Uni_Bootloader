@@ -3,16 +3,19 @@
 
 import argparse
 import pathlib
+from types import SimpleNamespace
 
 from check_platform_capsule import cache_values, check_linked_capsule
 from check_rp2350 import check
 from elf32 import elf_addresses, require
-from embed_updater_image import rp2350
+from embed_updater_image import qualified_per_chip, rp2350
 
 
 def inspect(directory, board):
     base, end = 0x10008000, 0x101FE000
-    stem = directory / "blupdater" / f"rp2350_bl_updater_{board}"
+    per_chip = cache_values(directory, "AFFINE_").get("AFFINE_PER_CHIP_BOOTLOADER") == "ON"
+    name = "rp2350_bl_updater" if per_chip else f"rp2350_bl_updater_{board}"
+    stem = directory / "blupdater" / name
     check(stem, base, end, 0x10007F00)
     symbols, _ = elf_addresses(stem.with_suffix(".elf"), 40)
     lo, hi = symbols["__data_start__"], symbols["__data_end__"]
@@ -20,7 +23,11 @@ def inspect(directory, board):
         require(lo <= (symbols[function] & ~1) < hi, f"{function} is outside copied SRAM")
     original = directory / "bootloader_rp2350"
     replacement = original.with_suffix(".bin").read_bytes()
-    identity, geometry = rp2350(replacement, original.with_suffix(".elf"), board)
+    if per_chip:
+        _, identity, geometry = qualified_per_chip(SimpleNamespace(
+            target="rp2350", bin=original.with_suffix(".bin"), elf=original.with_suffix(".elf"), board=board))
+    else:
+        identity, geometry = rp2350(replacement, original.with_suffix(".elf"), board)
     cache = cache_values(directory, "AFFINE_RP2350_UPDATER_")
     current = None
     if cache.get("AFFINE_RP2350_UPDATER_CURRENT_BIN"):

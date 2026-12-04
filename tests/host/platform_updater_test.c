@@ -236,7 +236,7 @@ int main(void)
     assert(boot_stm32_variant((uint32_t[48]){
         [0] = 0x20003F00U, [1] = 0x08000101U, [2] = 0x08000201U,
         [43] = 0x08000201U, [44] = 0x08000301U, [47] = 0x08000401U
-    }, 0x20003F00U, true) == 3U);
+    }, 0x20003F00U, true) == (3U | BOOT_F072_VARIANT_USART2));
     printf("ALL PASS: %lu erase/program cut boundaries, region bounds, default/strict, IDs and current\n",
            (unsigned long)cut_count);
     return 0;

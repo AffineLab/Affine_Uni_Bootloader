@@ -6,10 +6,12 @@
 #include "boot_crypto.h"
 #include "boot_protocol.h"
 
+#ifndef AFFINE_UPDATER_PER_CHIP
 static bool same_ids(const boot_updater_identity_t *a, const boot_updater_identity_t *b)
 {
     return a->target_id == b->target_id && a->board_id == b->board_id && a->layout_id == b->layout_id;
 }
+#endif
 
 static boot_updater_result_t finish(const boot_updater_io_t *io, boot_updater_result_t result,
                                     boot_updater_outcome_t outcome)
@@ -44,9 +46,17 @@ static bool fingerprint(const boot_updater_io_t *io, uint32_t length, uint32_t c
 static bool same_unit(const boot_updater_io_t *io, const uint8_t *image, uint32_t offset)
 {
     uint8_t unit[BOOT_UPDATER_UNIT];
+#ifdef AFFINE_UPDATER_PER_CHIP
+    uint8_t expected[BOOT_UPDATER_UNIT];
+    memcpy(expected, image + offset, sizeof(expected));
+    io->overlay(io->context, offset, expected);
+    const uint8_t *source = expected;
+#else
+    const uint8_t *source = image + offset;
+#endif
     io->service(io->context);
     return io->read(io->context, offset, unit, sizeof(unit)) &&
-           memcmp(unit, image + offset, sizeof(unit)) == 0;
+           memcmp(unit, source, sizeof(unit)) == 0;
 }
 
 static bool write_unit(const boot_updater_io_t *io, const uint8_t *image, uint32_t offset)
@@ -54,8 +64,24 @@ static bool write_unit(const boot_updater_io_t *io, const uint8_t *image, uint32
     /* One small staging buffer. Source is the updater's app-slot flash. */
     _Alignas(16) uint8_t unit[BOOT_UPDATER_UNIT];
     memcpy(unit, image + offset, sizeof(unit));
+#ifdef AFFINE_UPDATER_PER_CHIP
+    io->overlay(io->context, offset, unit);
+#endif
     return io->program(io->context, offset, unit, sizeof(unit)) && same_unit(io, image, offset);
 }
+
+#ifdef AFFINE_UPDATER_PER_CHIP
+static bool installed(const boot_updater_io_t *io, const boot_updater_header_t *h, const uint8_t *image)
+{
+    for (uint32_t offset = 0U; offset < h->boot_size; offset += BOOT_UPDATER_UNIT)
+    {
+        if (!same_unit(io, image, offset)) return false;
+    }
+    return true;
+}
+#else
+#define installed(io, h, image) fingerprint(io, (h)->boot_size, (h)->image_crc32, (h)->image_sha256)
+#endif
 
 static bool write_erase_unit(const boot_updater_io_t *io, const uint8_t *image, uint32_t offset)
 {
@@ -103,6 +129,13 @@ boot_updater_result_t boot_updater_run(const boot_updater_header_t *h, const uin
     }
 
     boot_updater_identity_t current;
+#ifdef AFFINE_UPDATER_PER_CHIP
+    bool keep_guard = false;
+    if (!io->identity(io->context, &current) || !io->prepare(io, &current, h, image, &keep_guard))
+    {
+        return finish(io, BOOT_UPDATER_BAD_IDENTITY, BOOT_UPDATER_UNTOUCHED);
+    }
+#else
     if (!same_ids(&h->identity, &io->expected) ||
         !io->identity(io->context, &current) || !same_ids(&current, &io->expected))
     {
@@ -113,7 +146,8 @@ boot_updater_result_t boot_updater_run(const boot_updater_header_t *h, const uin
     {
         return finish(io, BOOT_UPDATER_BAD_VARIANT, BOOT_UPDATER_UNTOUCHED);
     }
-    if (fingerprint(io, h->boot_size, h->image_crc32, h->image_sha256))
+#endif
+    if (installed(io, h, image))
     {
         return finish(io, BOOT_UPDATER_CURRENT, BOOT_UPDATER_VALID);
     }
@@ -122,36 +156,66 @@ boot_updater_result_t boot_updater_run(const boot_updater_header_t *h, const uin
         return finish(io, BOOT_UPDATER_UNKNOWN_CURRENT, BOOT_UPDATER_UNTOUCHED);
     }
 
+#ifdef AFFINE_UPDATER_PER_CHIP
+    if (keep_guard)
+#else
 #if defined(AFFINE_UPDATER_KEEP_GUARD)
-    /* The only recovery path lives in this erase unit. Refuse before any
-       mutation unless the replacement preserves the entire installed page. */
-    for (uint32_t offset = 0U; offset < h->erase_size; offset += BOOT_UPDATER_UNIT)
+    if (true)
+#else
+    if (false)
+#endif
+#endif
     {
-        if (!same_unit(io, image, offset))
+        /* The only recovery path lives in this erase unit. Refuse before any
+           mutation unless the replacement preserves the entire installed page. */
+        for (uint32_t offset = 0U; offset < h->erase_size; offset += BOOT_UPDATER_UNIT)
         {
-            return finish(io, BOOT_UPDATER_UNKNOWN_CURRENT, BOOT_UPDATER_UNTOUCHED);
+            if (!same_unit(io, image, offset))
+            {
+                return finish(io, BOOT_UPDATER_UNKNOWN_CURRENT, BOOT_UPDATER_UNTOUCHED);
+            }
         }
     }
-#else
-    /* Invalidate entry first, or install the complete recovery guard first. */
-    if (!io->erase(io->context, 0U))
+    else
     {
-        return finish(io, BOOT_UPDATER_IO_ERROR, BOOT_UPDATER_MAY_BE_DAMAGED);
-    }
+        /* Invalidate entry first, or install the complete recovery guard first. */
+        if (!io->erase(io->context, 0U))
+        {
+            return finish(io, BOOT_UPDATER_IO_ERROR, BOOT_UPDATER_MAY_BE_DAMAGED);
+        }
 #if defined(AFFINE_UPDATER_GUARD_FIRST)
-    if (!write_erase_unit(io, image, 0U))
+        if (!write_erase_unit(io, image, 0U))
+        {
+            return finish(io, BOOT_UPDATER_IO_ERROR, BOOT_UPDATER_MAY_BE_DAMAGED);
+        }
+#endif
+    }
+    uint32_t body_end = h->boot_size;
+#ifdef AFFINE_UPDATER_PER_CHIP
+    if (keep_guard)
     {
-        return finish(io, BOOT_UPDATER_IO_ERROR, BOOT_UPDATER_MAY_BE_DAMAGED);
+        /* Invalidate the old trailer before changing any other body page.
+           Keep the new trailer erased until all the intervening pages verify. */
+        body_end -= h->erase_size;
+        if (!io->erase(io->context, body_end))
+        {
+            return finish(io, BOOT_UPDATER_IO_ERROR, BOOT_UPDATER_MAY_BE_DAMAGED);
+        }
     }
 #endif
-#endif
-    for (uint32_t offset = h->erase_size; offset < h->boot_size; offset += h->erase_size)
+    for (uint32_t offset = h->erase_size; offset < body_end; offset += h->erase_size)
     {
         if (!io->erase(io->context, offset) || !write_erase_unit(io, image, offset))
         {
             return finish(io, BOOT_UPDATER_IO_ERROR, BOOT_UPDATER_MAY_BE_DAMAGED);
         }
     }
+#ifdef AFFINE_UPDATER_PER_CHIP
+    if (keep_guard && !write_erase_unit(io, image, body_end))
+    {
+        return finish(io, BOOT_UPDATER_IO_ERROR, BOOT_UPDATER_MAY_BE_DAMAGED);
+    }
+#endif
     /* Recheck the complete body immediately before publishing any entry bytes. */
     for (uint32_t offset = h->erase_size; offset < h->boot_size; offset += BOOT_UPDATER_UNIT)
     {
@@ -160,11 +224,12 @@ boot_updater_result_t boot_updater_run(const boot_updater_header_t *h, const uin
             return finish(io, BOOT_UPDATER_IO_ERROR, BOOT_UPDATER_MAY_BE_DAMAGED);
         }
     }
-#if defined(AFFINE_UPDATER_KEEP_GUARD) || defined(AFFINE_UPDATER_GUARD_FIRST)
-    if (!fingerprint(io, h->boot_size, h->image_crc32, h->image_sha256))
+#if defined(AFFINE_UPDATER_GUARD_FIRST) || defined(AFFINE_UPDATER_KEEP_GUARD)
+    if (!installed(io, h, image))
+#elif defined(AFFINE_UPDATER_PER_CHIP)
+    if ((!keep_guard && !write_erase_unit(io, image, 0U)) || !installed(io, h, image))
 #else
-    if (!write_erase_unit(io, image, 0U) ||
-        !fingerprint(io, h->boot_size, h->image_crc32, h->image_sha256))
+    if (!write_erase_unit(io, image, 0U) || !installed(io, h, image))
 #endif
     {
         return finish(io, BOOT_UPDATER_IO_ERROR, BOOT_UPDATER_MAY_BE_DAMAGED);

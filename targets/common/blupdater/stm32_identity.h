@@ -15,10 +15,23 @@
 #define STAMP_OFFSET 0xC0U
 #endif
 
+static inline bool boot_f072_restart_entry(const uint32_t vectors[2], uint32_t ram_end)
+{
+    return vectors[0] > 0x20000000U && vectors[0] <= ram_end && (vectors[0] & 7U) == 0U &&
+           boot_arm_handler(vectors[1]);
+}
+
+static inline bool boot_f072_restart_after_update(boot_updater_outcome_t outcome,
+                                                  const uint32_t vectors[2], uint32_t ram_end)
+{
+    return outcome != BOOT_UPDATER_MAY_BE_DAMAGED && boot_f072_restart_entry(vectors, ram_end);
+}
+
+#define BOOT_F072_VARIANT_USART2 4U
+
 static inline uint32_t boot_stm32_variant(const uint32_t vectors[48], uint32_t ram_end, bool f072)
 {
-    if (vectors[0] <= 0x20000000U || vectors[0] > ram_end || (vectors[0] & 7U) != 0U ||
-        !boot_arm_handler(vectors[1]))
+    if (!boot_f072_restart_entry(vectors, ram_end))
     {
         return 0U;
     }
@@ -38,7 +51,7 @@ static inline uint32_t boot_stm32_variant(const uint32_t vectors[48], uint32_t r
         return 0U;
     }
     return (usb != fallback ? 1U : 0U) |
-           (uart1 != fallback || uart2 != fallback ? 2U : 0U);
+           (uart1 != fallback ? 2U : uart2 != fallback ? 2U | BOOT_F072_VARIANT_USART2 : 0U);
 }
 
 static inline bool boot_stm32_guard_valid(const uint8_t *image, uint32_t size, uint32_t record_offset)

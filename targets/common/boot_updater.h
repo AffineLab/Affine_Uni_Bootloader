@@ -51,7 +51,7 @@ typedef enum
     BOOT_UPDATER_MAY_BE_DAMAGED
 } boot_updater_outcome_t;
 
-typedef struct
+typedef struct boot_updater_io
 {
     void *context;
     boot_updater_identity_t expected;
@@ -63,6 +63,11 @@ typedef struct
     bool (*program)(void *context, uint32_t offset, const uint8_t *data, uint32_t length);
     void (*finish)(void *context, boot_updater_outcome_t outcome);
     void (*service)(void *context);
+#ifdef AFFINE_UPDATER_PER_CHIP
+    bool (*prepare)(const struct boot_updater_io *io, const boot_updater_identity_t *current,
+                    const boot_updater_header_t *header, const uint8_t *image, bool *keep_guard);
+    void (*overlay)(void *context, uint32_t offset, uint8_t *unit);
+#endif
 } boot_updater_io_t;
 
 boot_updater_result_t boot_updater_run(const boot_updater_header_t *header,

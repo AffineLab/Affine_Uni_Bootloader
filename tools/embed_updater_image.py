@@ -7,10 +7,11 @@ import struct
 import zlib
 
 from elf32 import read_elf, require
-from patch_boot_guard import body_sum
+from patch_boot_guard import body_sum, lite_trailer
+from provision import CHIPS, F072_PROFILE, record_offset
 
 
-def classify(image):
+def classify(image, merged=False):
     """Match the runtime D6 classifier; zero means unknown, never a variant guess."""
     if len(image) < 256:
         return 0
@@ -33,10 +34,12 @@ def classify(image):
     fallback, lp, fs = (words[i] for i in (3, 37, 60))
     if not all(256 <= address < 24576 and address % 2 == 0 for address in (fallback, lp, fs)):
         return 0
+    if merged and lp != fallback and fs != fallback and lp != fs:
+        return 3
     return 1 if lp != fallback and fs == fallback else 2 if fs != fallback and lp == fallback else 0
 
 
-def inspect(binary, elf):
+def inspect(binary, elf, merged=False):
     data, header, symbols, loads = read_elf(elf, 243)
     require(header[4] == 0, "expected zero-linked RISC-V ELF32")
     image = binary.read_bytes()
@@ -52,9 +55,9 @@ def inspect(binary, elf):
         if info >> 4 == 1 and size > 0:
             require(value + size <= len(image), "handler outside image")
             active.append(variant)
-    require(len(active) == 1, "unknown USB variant")
-    require(classify(image) == active[0], "unsupported D6 IRQ-vector identity convention")
-    return image, (c[11], c[12], c[14], active[0]), (c[2] - c[0], c[8])
+    require(active == [1, 2] if merged else len(active) == 1, "unknown USB variant")
+    require(classify(image, merged) == (3 if merged else active[0]), "unsupported D6 IRQ-vector identity convention")
+    return image, (c[11], c[12], c[14], 0 if merged else active[0]), (c[2] - c[0], c[8])
 
 
 def classify_arm(image, ram_end, at32):
@@ -208,7 +211,7 @@ def esp32s3(image):
 
 
 
-def write_capsule(image, current, identity, geometry, out, alignment=4):
+def write_capsule(image, current, identity, geometry, out, alignment=4, board_offset=None):
     """Shared container serialization; target inspectors supply identity/geometry."""
     boot_size, erase_size = geometry
     require(0 < len(image) <= boot_size, "image bounds")
@@ -226,6 +229,7 @@ def write_capsule(image, current, identity, geometry, out, alignment=4):
     (out / "updater_image.h").write_text(
         '#ifndef AFFINE_GENERATED_UPDATER_IMAGE_H\n#define AFFINE_GENERATED_UPDATER_IMAGE_H\n'
         '#include "targets/common/boot_updater.h"\n'
+        + (f'#define AFFINE_UPDATER_RECORD_OFFSET {board_offset}U\n' if board_offset is not None else '') +
         'extern const boot_updater_header_t g_updater_header;\n'
         f'extern const uint8_t g_updater_image[{boot_size}];\n#endif\n', encoding="utf-8")
     values = struct.unpack("<10I32s2I32sI", header)
@@ -244,7 +248,7 @@ def write_capsule(image, current, identity, geometry, out, alignment=4):
 
 
 VARIANTS = {
-    "ch32v203": {"usbd": 1, "usbfs": 2},
+    "ch32v203": {"usbd": 1, "usbfs": 2, "merged": 0},
     "at32f405": {"otgfs1": 1, "otghs": 2},
     "stm32h503": {"linnea": 1, "keychip": 1},
 }
@@ -271,7 +275,48 @@ def qualified_image(binary, elf, args):
     return image, identity, geometry
 
 
+def qualified_per_chip(args):
+    target = args.target
+    require(target in CHIPS and args.elf is not None, "per-chip capsule requires a supported ELF/BIN pair")
+    chip, _ = CHIPS[target]
+    image = args.bin.read_bytes()
+    offset = record_offset(image, target)
+    variant = VARIANTS[target][args.variant] if target == "ch32v203" else 0
+    base = {"ch32v203": 0, "rp2350": 0x10000000}.get(target, 0x08000000)
+    _, _, all_symbols, _ = read_elf(args.elf, 243 if target == "ch32v203" else 40)
+    require(all_symbols["g_image_board_record"][:2] == (base + offset, 64), "record ELF/BIN mismatch")
+    if target == "stm32f072":
+        data, head, symbols, loads = read_elf(args.elf, 40)
+        require(len(image) == 24576 and lite_trailer(image) == image and
+                image[F072_PROFILE:F072_PROFILE + 8] == b"FRZ2\xff\xff\xff\xff", "invalid F072 guard profile or trailer")
+        source = bytearray(image)
+        source[-12:] = struct.pack("<III", 0, 0xffffffff, 0xffffffff)
+        bind_image(source, data, loads, 0x08000000, 24576)
+        require(symbols["g_image_board_record"][0] == 0x08000000 + offset and
+                source[4:8] != source[0x804:0x808] and
+                struct.unpack_from("<I", source, 0x804)[0] == symbols["Reset_Handler"][0] and
+                head[4] & ~1 == symbols["Reset_Handler"][0] & ~1, "invalid F072 guard/body layout")
+        geometry = (24576, 2048)
+    elif target == "at32f405":
+        head, symbols, cfg = bind_arm(image, args.elf, 0x08000000, 24576)
+        vectors = struct.unpack_from("<94I", image)
+        require(cfg[11] == chip and head[4] & ~1 == vectors[1] & ~1 and
+                vectors[83] == symbols["OTGFS1_IRQHandler"][0] and
+                vectors[93] == symbols["OTGHS_IRQHandler"][0] and vectors[83] != vectors[93],
+                "missing AT32 dual-controller vectors")
+        geometry = (24576, 2048)
+    elif target == "ch32v203" and args.variant == "merged":
+        _, _, geometry = inspect(args.bin, args.elf, merged=True)
+    else:
+        _, _, geometry = qualified_image(args.bin, args.elf, args)
+    return image, (chip, 0xffffffff, 0, variant), geometry
+
+
 def emit(args):
+    if getattr(args, "per_chip", False):
+        require(not args.current_bin and not args.current_elf, "per-chip updater uses metadata and vector policy")
+        image, identity, geometry = qualified_per_chip(args)
+        return write_capsule(image, None, identity, geometry, args.out, board_offset=record_offset(image, args.target))
     target = getattr(args, "target", "ch32v203")
     require(not args.current_elf or args.current_bin, "strict ELF requires BIN")
     if target in VARIANTS:
@@ -299,6 +344,7 @@ def main():
     parser.add_argument("--variant", choices=[variant for family in VARIANTS.values() for variant in family])
     parser.add_argument("--board")
     parser.add_argument("--transport")
+    parser.add_argument("--per-chip", action="store_true")
     parser.add_argument("--out", type=pathlib.Path, required=True)
     emit(parser.parse_args())
 
