@@ -1,4 +1,5 @@
 #include "main.h"
+#include "boot_board_record.h"
 
 #include <string.h>
 
@@ -134,82 +135,68 @@ void boot_stm32f072_poll(void)
     bootloader_poll(&g_bootloader);
 }
 
-#if defined(AFFINE_BOOT_TRANSPORT_UART)
-/*
- * 48 MHz from HSI (8 MHz) through the PLL. Without USB there is nothing to
- * trim HSI48 against (CRS syncs on the USB SOF), so the factory-trimmed HSI
- * times the UART instead.
- */
-void SystemClock_Config(void)
+#if defined(STM32F072xB)
+static void clock_ready(volatile uint32_t *reg, uint32_t mask, uint32_t value)
 {
-    RCC_OscInitTypeDef osc = {0};
-    RCC_ClkInitTypeDef clk = {0};
-
-    osc.OscillatorType = RCC_OSCILLATORTYPE_HSI;
-    osc.HSIState = RCC_HSI_ON;
-    osc.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
-    osc.PLL.PLLState = RCC_PLL_ON;
-    osc.PLL.PLLSource = RCC_PLLSOURCE_HSI;
-    osc.PLL.PLLMUL = RCC_PLL_MUL6;
-    osc.PLL.PREDIV = RCC_PREDIV_DIV1;
-    if (HAL_RCC_OscConfig(&osc) != HAL_OK)
+    const uint32_t start = HAL_GetTick();
+    while ((*reg & mask) != value)
     {
-        Error_Handler();
+        if ((HAL_GetTick() - start) > 100U)
+        {
+            Error_Handler();
+        }
     }
-
-    clk.ClockType = RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_SYSCLK | RCC_CLOCKTYPE_PCLK1;
-    clk.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
-    clk.AHBCLKDivider = RCC_SYSCLK_DIV1;
-    clk.APB1CLKDivider = RCC_HCLK_DIV1;
-    if (HAL_RCC_ClockConfig(&clk, FLASH_LATENCY_1) != HAL_OK)
-    {
-        Error_Handler();
-    }
-}
-#else
-void SystemClock_Config(void)
-{
-    RCC_OscInitTypeDef osc = {0};
-    RCC_ClkInitTypeDef clk = {0};
-    RCC_PeriphCLKInitTypeDef periph_clk = {0};
-    RCC_CRSInitTypeDef crs = {0};
-
-    osc.OscillatorType = RCC_OSCILLATORTYPE_HSI | RCC_OSCILLATORTYPE_HSI48;
-    osc.HSIState = RCC_HSI_ON;
-    osc.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
-    osc.HSI48State = RCC_HSI48_ON;
-    osc.PLL.PLLState = RCC_PLL_NONE;
-    if (HAL_RCC_OscConfig(&osc) != HAL_OK)
-    {
-        Error_Handler();
-    }
-
-    clk.ClockType = RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_SYSCLK | RCC_CLOCKTYPE_PCLK1;
-    clk.SYSCLKSource = RCC_SYSCLKSOURCE_HSI48;
-    clk.AHBCLKDivider = RCC_SYSCLK_DIV1;
-    clk.APB1CLKDivider = RCC_HCLK_DIV1;
-    if (HAL_RCC_ClockConfig(&clk, FLASH_LATENCY_1) != HAL_OK)
-    {
-        Error_Handler();
-    }
-
-    periph_clk.PeriphClockSelection = RCC_PERIPHCLK_USB;
-    periph_clk.UsbClockSelection = RCC_USBCLKSOURCE_HSI48;
-    if (HAL_RCCEx_PeriphCLKConfig(&periph_clk) != HAL_OK)
-    {
-        Error_Handler();
-    }
-
-    __HAL_RCC_CRS_CLK_ENABLE();
-    crs.Prescaler = RCC_CRS_SYNC_DIV1;
-    crs.Source = RCC_CRS_SYNC_SOURCE_USB;
-    crs.Polarity = RCC_CRS_SYNC_POLARITY_RISING;
-    crs.ReloadValue = __HAL_RCC_CRS_RELOADVALUE_CALCULATE(48000000U, 1000U);
-    crs.ErrorLimitValue = RCC_CRS_ERRORLIMIT_DEFAULT;
-    crs.HSI48CalibrationValue = RCC_CRS_HSI48CALIBRATION_DEFAULT;
-    HAL_RCCEx_CRSConfig(&crs);
 }
 #endif
+
+void SystemClock_Config(void)
+{
+#if defined(STM32F072xB)
+    RCC->CR |= RCC_CR_HSION;
+    clock_ready(&RCC->CR, RCC_CR_HSIRDY, RCC_CR_HSIRDY);
+    __HAL_RCC_HSI_CALIBRATIONVALUE_ADJUST(RCC_HSICALIBRATION_DEFAULT);
+    __HAL_FLASH_SET_LATENCY(FLASH_LATENCY_1);
+#if defined(AFFINE_PER_CHIP_BOARD)
+    const boot_board_record_t *board = boot_board_active();
+    const bool uart_only = board && board->transport == BOOT_BOARD_UART;
+#elif defined(AFFINE_BOOT_TRANSPORT_UART)
+    const bool uart_only = true;
+#else
+    const bool uart_only = false;
+#endif
+    if (uart_only)
+    {
+        /* USB-free operation uses factory-trimmed HSI8 through PLL x6. */
+        RCC->CFGR2 &= ~RCC_CFGR2_PREDIV;
+        MODIFY_REG(RCC->CFGR, RCC_CFGR_PLLSRC | RCC_CFGR_PLLMUL,
+                   RCC_PLLSOURCE_HSI | RCC_PLL_MUL6);
+        RCC->CR |= RCC_CR_PLLON;
+        clock_ready(&RCC->CR, RCC_CR_PLLRDY, RCC_CR_PLLRDY);
+        MODIFY_REG(RCC->CFGR, RCC_CFGR_SW | RCC_CFGR_HPRE | RCC_CFGR_PPRE, RCC_SYSCLKSOURCE_PLLCLK);
+        clock_ready(&RCC->CFGR, RCC_CFGR_SWS, RCC_SYSCLKSOURCE_STATUS_PLLCLK);
+    }
+    else
+    {
+        RCC->CR2 |= RCC_CR2_HSI48ON;
+        clock_ready(&RCC->CR2, RCC_CR2_HSI48RDY, RCC_CR2_HSI48RDY);
+        MODIFY_REG(RCC->CFGR, RCC_CFGR_SW | RCC_CFGR_HPRE | RCC_CFGR_PPRE, RCC_SYSCLKSOURCE_HSI48);
+        clock_ready(&RCC->CFGR, RCC_CFGR_SWS, RCC_SYSCLKSOURCE_STATUS_HSI48);
+        __HAL_RCC_USB_CONFIG(RCC_USBCLKSOURCE_HSI48);
+        __HAL_RCC_CRS_CLK_ENABLE();
+        RCC_CRSInitTypeDef crs = {
+            .Prescaler = RCC_CRS_SYNC_DIV1,
+            .Source = RCC_CRS_SYNC_SOURCE_USB,
+            .Polarity = RCC_CRS_SYNC_POLARITY_RISING,
+            .ReloadValue = 48000000U / 1000U - 1U,
+            .ErrorLimitValue = RCC_CRS_ERRORLIMIT_DEFAULT,
+            .HSI48CalibrationValue = RCC_CRS_HSI48CALIBRATION_DEFAULT
+        };
+        HAL_RCCEx_CRSConfig(&crs);
+    }
+    SystemCoreClock = 48000000U;
+    (void)HAL_InitTick(uwTickPrio);
+#endif
+}
 
 void Error_Handler(void)
 {
@@ -221,6 +208,10 @@ void Error_Handler(void)
 
 int main(void)
 {
+#if defined(AFFINE_PER_CHIP_BOARD)
+    boot_board_init();
+#endif
+
     uint32_t boot_wait_start_ms;
 
     memset((void *)g_rx, 0, sizeof(g_rx));

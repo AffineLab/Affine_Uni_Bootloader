@@ -3,7 +3,7 @@
 
 #include "main.h"
 #include "usb.h"
-#include "usbd_cdc_acm_if.h"
+#include "targets/common/stm32_usb_pma.h"
 
 #include "targets/common/boot_target_common.h"
 
@@ -39,7 +39,7 @@ void boot_stm32f072_usb_transport_send(const uint8_t *data, size_t length)
 
 void boot_stm32f072_usb_transport_poll(void)
 {
-    boot_target_usb_transport_poll(&g_usb_transport, CDC_IsBusy, CDC_Transmit, USBD_OK, HAL_GetTick());
+    boot_target_usb_transport_poll(&g_usb_transport, CDC_IsBusy, CDC_Transmit, 0U, HAL_GetTick());
 }
 
 bool boot_stm32f072_usb_transport_get_diag(boot_diag_response_t *out_diag)

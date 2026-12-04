@@ -26,10 +26,23 @@ uint32_t boot_platform_millis(void)
     return HAL_GetTick();
 }
 
+#if defined(AFFINE_PER_CHIP_BOARD)
+#define F072_BOOT_REQUEST_GPIO GPIOB
+#define F072_BOOT_REQUEST_GPIO_EN RCC_AHBENR_GPIOBEN
+#define F072_BOOT_REQUEST_PIN 1U
+#define F072_BOOT_REQUEST_ACTIVE_HIGH 1
+#endif
 #if defined(F072_BOOT_REQUEST_GPIO)
 /* Runs before HAL_Init(), from bootloader_init(): registers only. */
 static bool boot_f072_request_pin_active(void)
 {
+#if defined(AFFINE_PER_CHIP_BOARD)
+    const boot_board_record_t *record = boot_board_active();
+    if (!record || record->request_gpio != BOOT_BOARD_F072_REQUEST_PB1)
+    {
+        return false;
+    }
+#endif
     const uint32_t shift = 2U * F072_BOOT_REQUEST_PIN;
     uint32_t level;
 
@@ -105,9 +118,9 @@ boot_error_t boot_platform_flash_erase(uint32_t address, uint32_t length)
         return BOOT_ERR_RANGE;
     }
 
-    const uint32_t erase_start = address - ((address - g_target_config.flash_base) % g_target_config.erase_size);
+    const uint32_t erase_start = address & ~(FLASH_PAGE_SIZE - 1U);
     const uint32_t erase_end = address + length;
-    for (uint32_t page_address = erase_start; page_address < erase_end; page_address += g_target_config.erase_size)
+    for (uint32_t page_address = erase_start; page_address < erase_end; page_address += FLASH_PAGE_SIZE)
     {
         FLASH_EraseInitTypeDef erase = {0};
         uint32_t page_error = 0U;
@@ -134,7 +147,7 @@ boot_error_t boot_platform_flash_write(uint32_t address, const uint8_t *data, ui
         return BOOT_ERR_NONE;
     }
 
-    if (!boot_target_flash_write_length_is_aligned(&g_target_config, length))
+    if (length % sizeof(uint16_t) != 0U)
     {
         return BOOT_ERR_ALIGNMENT;
     }
@@ -144,7 +157,7 @@ boot_error_t boot_platform_flash_write(uint32_t address, const uint8_t *data, ui
         return BOOT_ERR_RANGE;
     }
 
-    if (!boot_target_flash_write_address_is_aligned(&g_target_config, address))
+    if (address % sizeof(uint16_t) != 0U)
     {
         return BOOT_ERR_ALIGNMENT;
     }
@@ -168,6 +181,10 @@ void boot_platform_jump_to_app(uint32_t app_base)
 {
     uint32_t app_stack = *(volatile uint32_t *)app_base;
     uint32_t app_reset = *(volatile uint32_t *)(app_base + 4U);
+
+#if !defined(AFFINE_BOOT_TRANSPORT_UART)
+    boot_stm32_usb_disconnect();
+#endif
 
     __disable_irq();
 
@@ -198,11 +215,13 @@ void boot_platform_jump_to_app(uint32_t app_base)
 
 void boot_platform_reboot(void)
 {
-#if defined(AFFINE_BOARD_MONICA_LITE_R1)
+#if !defined(AFFINE_BOOT_TRANSPORT_UART)
+    boot_stm32_usb_disconnect();
+#endif
+#if defined(AFFINE_BOARD_MONICA_LITE_R1) || defined(AFFINE_PER_CHIP_BOARD)
     /*
-     * NRST is tied to the supply on this board, so a reset the MCU asks for
-     * itself never happens. Put the hardware back into its reset state by
-     * hand and start again from the reset vector.
+     * Lite R1 ties NRST to the supply. Always restart in software on the
+     * per-chip image, since a record does not prove the wiring of NRST.
      */
     const uint32_t *vectors = (const uint32_t *)g_target_config.flash_base;
 

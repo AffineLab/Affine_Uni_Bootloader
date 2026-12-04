@@ -22,6 +22,7 @@ import os
 import struct
 import subprocess
 import sys
+import zlib
 
 MAGIC = 0x44524147
 FLASH_BASE = 0x08000000
@@ -44,6 +45,13 @@ def body_sum(body: bytes) -> int:
     return total
 
 
+def lite_trailer(image):
+    if len(image) != 0x6000 or image[0x5ff0:0x5ff4] != b"GRD2":
+        raise ValueError("expected a complete F072 trailer reservation")
+    checksum = zlib.crc32(image[0x800:0x5ff0])
+    return image[:0x5ff0] + struct.pack("<4I", 0x32445247, 0x57f0, checksum, checksum ^ 0xffffffff)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("elf")
@@ -52,9 +60,17 @@ def main() -> int:
     ap.add_argument("--record-offset", type=lambda v: int(v, 0), default=0xC0,
                     help="offset of the guard record: the vector table size (default 0xC0, STM32F072)")
     ap.add_argument("--split", metavar="DIR", help="also write the page0 / rest files there")
+    ap.add_argument("--trailer", action="store_true", help="stamp the fixed F072 guard trailer")
     ap.add_argument("--verify", nargs=2, metavar=("PAGE0", "REST"),
                     help="check a stamped pair of files instead of stamping; ELF and BIN are not written")
     opts = ap.parse_args()
+
+    if opts.trailer:
+        from pathlib import Path
+
+        binary = Path(opts.bin)
+        binary.write_bytes(lite_trailer(binary.read_bytes()))
+        return 0
 
     if opts.verify:
         image = open(opts.verify[0], "rb").read() + open(opts.verify[1], "rb").read()
