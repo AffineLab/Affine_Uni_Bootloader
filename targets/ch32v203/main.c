@@ -3,6 +3,12 @@
 #include "boot_platform.h"
 #include "ch32v20x.h"
 #include "usb.h"
+#if defined(AFFINE_CH32_F8)
+#include "system_f8.h"
+#endif
+#if defined(AFFINE_CH32_USB_MERGED)
+#include "systick.h"
+#endif
 
 uint32_t SystemCoreClock = 48000000U;
 static bootloader_t boot;
@@ -16,7 +22,11 @@ uint32_t boot_platform_millis(void)
         high = counter[1];
         low = counter[0];
     } while (high != counter[1]);
+#if defined(AFFINE_CH32_USB_MERGED)
+    return boot_ch32_systick_millis(high, low);
+#else
     return (uint32_t)((((uint64_t)high << 32) | low) / 48000U);
+#endif
 }
 
 void Delay_Us(uint32_t us)
@@ -40,6 +50,7 @@ void Delay_Ms(uint32_t ms)
 }
 
 /* SDK startup calls this before main. D6 SetSysClockTo48_HSE sequence. */
+#if !defined(AFFINE_CH32_F8)
 void SystemInit(void)
 {
     RCC_DeInit();
@@ -70,6 +81,7 @@ void SystemInit(void)
     SysTick->CTLR = 5U;
     /* STE + STCLK(HCLK), STIE remains clear; core_riscv.h */
 }
+#endif
 
 int main(void)
 {
@@ -83,6 +95,9 @@ int main(void)
     while ((uint32_t)(boot_platform_millis() - start) < 1000U && !boot.frame_ok_count)
     {
         boot_ch32_usb_receive(&boot);
+#if defined(AFFINE_CH32_F8)
+        boot_ch32_f8_poll();
+#endif
         bootloader_poll(&boot);
     }
     if (!boot.frame_ok_count)
@@ -91,6 +106,9 @@ int main(void)
     }
     for (;;)
     {
+#if defined(AFFINE_CH32_F8)
+        boot_ch32_f8_poll();
+#endif
         boot_ch32_usb_receive(&boot);
         bootloader_poll(&boot);
     }
