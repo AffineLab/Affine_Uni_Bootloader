@@ -7,8 +7,8 @@ cd "${ROOT_DIR}"
 BUILD_ROOT="${BUILD_ROOT:-build-release}"
 DIST_DIR="${DIST_DIR:-dist/release}"
 RELEASE_VERSION="${AFFINE_RELEASE_VERSION:-${GITHUB_REF_NAME:-local}}"
-BOOTLOADER_SIZE_LIMIT="${BOOTLOADER_SIZE_LIMIT:-24576}"
-BOOTLOADER_SIZE_WARN="${BOOTLOADER_SIZE_WARN:-22528}"
+BOOTLOADER_SIZE_LIMIT=24576
+BOOTLOADER_SIZE_WARN=23552
 PRODUCTION_REQUIRE_ANTI_ROLLBACK="${AFFINE_RELEASE_PRODUCTION_REQUIRE_ANTI_ROLLBACK:-0}"
 
 cmake_common=(
@@ -23,23 +23,7 @@ bool_value() {
     esac
 }
 
-check_size() {
-    local label="$1"
-    local path="$2"
-    local size
-
-    size="$(stat -c '%s' "${path}")"
-    echo "${label} size: ${size} bytes"
-
-    if [ "${size}" -gt "${BOOTLOADER_SIZE_LIMIT}" ]; then
-        echo "${label} exceeds ${BOOTLOADER_SIZE_LIMIT} byte bootloader limit" >&2
-        return 1
-    fi
-
-    if [ "${size}" -gt "${BOOTLOADER_SIZE_WARN}" ]; then
-        echo "${label} is above warning threshold ${BOOTLOADER_SIZE_WARN} bytes" >&2
-    fi
-}
+source tools/ci-common.sh
 
 write_secret_file() {
     local value="$1"
@@ -93,198 +77,114 @@ prepare_production_keys() {
     printf '%s\n' "${generated_header}"
 }
 
-build_target_variant() {
+build_production() {
     local target="$1"
     local cmake_flag="$2"
-    local ninja_target="$3"
-    local variant="$4"
-    local allow_unsigned="$5"
-    local require_signed="$6"
-    local allow_optional_anti="$7"
-    local require_anti="$8"
-    local key_header="${9:-}"
-    local build_dir="${BUILD_ROOT}/${target}-${variant}"
-    local output_base="bootloader_${target}_${variant}"
-
-    local cmake_args=(
-        "${cmake_common[@]}"
-        "${cmake_flag}=ON"
-        -DAFFINE_BOOT_ALLOW_UNSIGNED_UPDATES="${allow_unsigned}"
-        -DAFFINE_BOOT_REQUIRE_SIGNED_UPDATES="${require_signed}"
-        -DAFFINE_BOOT_ALLOW_OPTIONAL_ANTI_ROLLBACK="${allow_optional_anti}"
-        -DAFFINE_BOOT_REQUIRE_ANTI_ROLLBACK_FOR_SIGNED="${require_anti}"
-        -DAFFINE_BOOT_PRESERVE_SECURITY_STATE_ON_CLEAR_METADATA=1
-    )
-
-    if [ -n "${key_header}" ]; then
-        cmake_args+=(-DAFFINE_BOOT_KEYS_HEADER="${key_header}")
+    local stem="bootloader_$target" build_dir="$BUILD_ROOT/$target-production"
+    local production="${stem}_production" board transport
+    local require_anti
+    require_anti="$(bool_value "$PRODUCTION_REQUIRE_ANTI_ROLLBACK")"
+    if [ "$target" = stm32h503 ]; then require_anti=1; fi
+    shift 2
+    cmake -S . -B "$build_dir" "${cmake_common[@]}" "${cmake_flag}=ON" \
+        -DAFFINE_BOOT_ALLOW_UNSIGNED_UPDATES=OFF -DAFFINE_BOOT_REQUIRE_SIGNED_UPDATES=ON \
+        -DAFFINE_BOOT_ALLOW_OPTIONAL_ANTI_ROLLBACK=ON \
+        "-DAFFINE_BOOT_REQUIRE_ANTI_ROLLBACK_FOR_SIGNED=$require_anti" \
+        -DAFFINE_BOOT_PRESERVE_SECURITY_STATE_ON_CLEAR_METADATA=1 \
+        "-DAFFINE_BOOT_KEYS_HEADER=$production_key_header"
+    ninja -C "$build_dir" "$stem"
+    copy_firmware "$build_dir" "$stem" "$production" bin elf map
+    if [ "$target" = stm32f072 ]; then
+        check_f072_size "$build_dir/$stem"
+        for board in "$@"; do
+            for transport in usb uart dual; do
+                python3 tools/provision.py "$DIST_DIR/$production.bin" --board "$board" \
+                    --transport "$transport" -o "$DIST_DIR/${production}_${board}_${transport}.bin"
+            done
+        done
+    else
+        check_size "$target production" "$DIST_DIR/$production.bin"
+        for board in "$@"; do
+            python3 tools/provision.py "$DIST_DIR/$production.bin" --board "$board" \
+                -o "$DIST_DIR/${production}_${board}.bin"
+        done
     fi
+}
 
-    cmake -S . -B "${build_dir}" "${cmake_args[@]}"
-    ninja -C "${build_dir}" "${ninja_target}"
+copy_firmware() {
+    local source="$1" stem="$2" destination="$3"
+    shift 3
+    local kind
+    for kind in "$@"; do
+        cp "${source}/${stem}.${kind}" "${DIST_DIR}/${destination}.${kind}"
+    done
+}
 
-    cp "${build_dir}/${ninja_target}.bin" "${DIST_DIR}/${output_base}.bin"
-    cp "${build_dir}/${ninja_target}.elf" "${DIST_DIR}/${output_base}.elf"
-    cp "${build_dir}/${ninja_target}.map" "${DIST_DIR}/${output_base}.map"
-    check_size "${target}-${variant}" "${DIST_DIR}/${output_base}.bin"
+package_updaters() {
+    local firmware="$BUILD_ROOT/firmware"
+    local idf_root="$BUILD_ROOT/idf"
+    BUILD_ROOT="$firmware" bash tools/ci.sh --build-only
+    local per_chip="$firmware/per-chip" dir file
+    for file in "$per_chip/artifacts/"*; do
+        case "${file##*/}" in
+            rp2350_test_app.*) continue ;;
+        esac
+        cp "$file" "$DIST_DIR/"
+    done
+    for dir in "$per_chip"/{stm32f072,stm32g431,stm32h503,at32f405,ch32v203,ch32v203-f8,rp2350}; do
+        for file in "$dir"/*.{elf,map} "$dir"/blupdater/*.{elf,map}; do
+            [ -f "$file" ] || continue
+            case "${dir##*/}/${file##*/}" in
+                ch32v203-f8/bootloader_ch32v203.*) cp "$file" "$DIST_DIR/bootloader_ch32v203_f8.${file##*.}" ;;
+                *) cp "$file" "$DIST_DIR/" ;;
+            esac
+        done
+    done
+    if [ "${AFFINE_ESP32S3_DOCKER:-0}" = 1 ]; then
+        local relative
+        relative="$(realpath -m "$idf_root")"
+        relative="${relative#"$ROOT_DIR/"}"
+        mkdir -p "$idf_root/component-cache"
+        docker run --rm --user "$(id -u):$(id -g)" -v "$ROOT_DIR:/repo" -w /repo \
+            -e "BUILD_ROOT=$relative" -e "IDF_COMPONENT_CACHE_PATH=/repo/$relative/component-cache" \
+            espressif/idf:v6.1.1 bash tools/ci_esp32s3.sh --build-only
+    else
+        BUILD_ROOT="$idf_root" bash tools/ci_esp32s3.sh --build-only
+    fi
+    python3 tools/package_esp32s3_release.py "$idf_root/esp32s3" "$DIST_DIR"
 }
 
 write_release_metadata() {
     local commit
     commit="$(git rev-parse --short=12 HEAD 2>/dev/null || printf unknown)"
-
-    (
-        cd "${DIST_DIR}"
-        sha256sum bootloader_* production_public_key.pem > SHA256SUMS.txt
-    )
-
-    python3 - "${DIST_DIR}" "${RELEASE_VERSION}" "${commit}" "${PRODUCTION_REQUIRE_ANTI_ROLLBACK}" <<'PY'
-import hashlib
-import json
-import pathlib
-import re
-import sys
-
-dist = pathlib.Path(sys.argv[1])
-version = sys.argv[2]
-commit = sys.argv[3]
-production_require_anti = sys.argv[4] not in ("0", "OFF", "off", "false", "FALSE", "")
-protocol_text = pathlib.Path("include/boot_protocol.h").read_text(encoding="utf-8")
-match = re.search(r"#define\s+BOOT_PROTOCOL_VERSION\s+(0x[0-9A-Fa-f]+|\d+)", protocol_text)
-protocol_version = match.group(1) if match else "unknown"
-
-artifacts = []
-target_identity = {
-    "stm32f072": {
-        "board": "Monica_NFC",
-        "usb_pid": "0x52B2",
-        "target_id": "0x46303732",
-        "board_id": "0x4D4F4E43",
-        "flash_layout_id": "0x46303741",
-    },
-    "stm32g431": {
-        "board": "Mai",
-        "usb_pid": "0x52B0",
-        "target_id": "0x47343331",
-        "board_id": "0x4D414931",
-        "flash_layout_id": "0x47343341",
-    },
-    "stm32h503": {
-        "board": "LinneaPro",
-        "usb_pid": "0x52B1",
-        "target_id": "0x48353033",
-        "board_id": "0x4C504835",
-        "flash_layout_id": "0x48353041",
-    },
-}
-for path in sorted(dist.glob("bootloader_*.*")):
-    match = re.match(r"bootloader_(stm32f072|stm32g431|stm32h503)_(unsigned|production)\.(bin|elf|map)$", path.name)
-    if not match:
-        continue
-    target, variant, kind = match.groups()
-    data = path.read_bytes()
-    policy = {
-        "allow_unsigned_updates": variant == "unsigned",
-        "require_signed_updates": variant == "production",
-        "allow_optional_anti_rollback": True,
-        "require_anti_rollback_for_signed": production_require_anti if variant == "production" else False,
-    }
-    artifacts.append({
-        "file": path.name,
-        "target": target,
-        "variant": variant,
-        "kind": kind,
-        "bytes": len(data),
-        "sha256": hashlib.sha256(data).hexdigest(),
-        "identity": target_identity[target],
-        "policy": policy,
-    })
-
-public_key = dist / "production_public_key.pem"
-manifest = {
-    "release": version,
-    "source_commit": commit,
-    "protocol_version": protocol_version,
-    "bootloader_size_limit": 24576,
-    "production_public_key": {
-        "file": public_key.name,
-        "bytes": public_key.stat().st_size,
-        "sha256": hashlib.sha256(public_key.read_bytes()).hexdigest(),
-    },
-    "artifacts": artifacts,
-}
-(dist / "RELEASE_MANIFEST.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-
-rows = [
-    "| Target | Variant | BIN | Size | SHA-256 |",
-    "| --- | --- | --- | ---: | --- |",
-]
-for item in artifacts:
-    if item["kind"] != "bin":
-        continue
-    rows.append(
-        f"| `{item['target']}` | `{item['variant']}` | `{item['file']}` | "
-        f"{item['bytes']} | `{item['sha256']}` |"
-    )
-
-identity_rows = [
-    "| Target | Board | USB PID | Target ID | Board ID | Flash Layout ID |",
-    "| --- | --- | --- | --- | --- | --- |",
-]
-for target, identity in target_identity.items():
-    identity_rows.append(
-        f"| `{target}` | `{identity['board']}` | `{identity['usb_pid']}` | "
-        f"`{identity['target_id']}` | `{identity['board_id']}` | `{identity['flash_layout_id']}` |"
-    )
-
-notes = f"""# Affine Uni Bootloader {version}
-
-Source commit: `{commit}`
-
-Protocol version: `{protocol_version}`
-
-Production public key: `{public_key.name}`
-
-## Bootloader Binaries
-
-{chr(10).join(rows)}
-
-## Variants
-
-- `unsigned`: allows unsigned updates and signed manifest updates. Use for development, bring-up, and recovery-friendly deployments.
-- `production`: requires signed manifest updates and rejects unsigned committed applications. Anti-rollback is {"required for every signed update" if production_require_anti else "available when requested by the signed manifest"}.
-
-## Device Identity
-
-USB product string: `Affine Uni Bootloader`
-
-{chr(10).join(identity_rows)}
-
-## Flash Layout
-
-- STM32F072 bootloader: `0x08000000`-`0x08005FFF`; app slot starts at `0x08006000`.
-- STM32G431 bootloader: `0x08000000`-`0x08005FFF`; app slot starts at `0x08006000`.
-- STM32H503 bootloader: `0x08000000`-`0x08005FFF`; app slot starts at `0x08006000`.
-
-See `RELEASE_MANIFEST.json` and `SHA256SUMS.txt` for machine-readable metadata.
-"""
-(dist / "RELEASE_NOTES.md").write_text(notes, encoding="utf-8")
-PY
+    python3 tools/write_release_manifest.py "$DIST_DIR" "$RELEASE_VERSION" "$commit" \
+        "$(bool_value "$PRODUCTION_REQUIRE_ANTI_ROLLBACK")"
 }
 
+for dir in "$BUILD_ROOT" "$DIST_DIR"; do
+    case "$(realpath -m "$dir")" in
+        "$ROOT_DIR/"*) ;;
+        *) echo "Release build and distribution directories must be inside the repository" >&2; exit 2 ;;
+    esac
+done
+if [ "${AFFINE_ESP32S3_DOCKER:-0}" != 1 ] && [ -z "${IDF_PATH:-}" ]; then
+    echo "Activate ESP-IDF v6.1.1 or set AFFINE_ESP32S3_DOCKER=1" >&2
+    exit 2
+fi
 rm -rf "${BUILD_ROOT}" "${DIST_DIR}"
 mkdir -p "${BUILD_ROOT}" "${DIST_DIR}"
 
 production_key_header="$(prepare_production_keys)"
 
-build_target_variant stm32f072 -DAFFINE_BUILD_STM32F072 bootloader_stm32f072 unsigned 1 0 1 0
-build_target_variant stm32g431 -DAFFINE_BUILD_STM32G431 bootloader_stm32g431 unsigned 1 0 1 0
-build_target_variant stm32h503 -DAFFINE_BUILD_STM32H503 bootloader_stm32h503 unsigned 1 0 1 0
+build_production stm32f072 -DAFFINE_BUILD_STM32F072 monica monica_lite_r1
+build_production stm32g431 -DAFFINE_BUILD_STM32G431 mai
+build_production stm32h503 -DAFFINE_BUILD_STM32H503 linnea keychip
 
-build_target_variant stm32f072 -DAFFINE_BUILD_STM32F072 bootloader_stm32f072 production 0 1 1 "$(bool_value "${PRODUCTION_REQUIRE_ANTI_ROLLBACK}")" "${production_key_header}"
-build_target_variant stm32g431 -DAFFINE_BUILD_STM32G431 bootloader_stm32g431 production 0 1 1 "$(bool_value "${PRODUCTION_REQUIRE_ANTI_ROLLBACK}")" "${production_key_header}"
-build_target_variant stm32h503 -DAFFINE_BUILD_STM32H503 bootloader_stm32h503 production 0 1 1 "$(bool_value "${PRODUCTION_REQUIRE_ANTI_ROLLBACK}")" "${production_key_header}"
-
+package_updaters
 write_release_metadata
+(
+    cd "${DIST_DIR}"
+    sha256sum --check --quiet SHA256SUMS.txt
+)
 
 echo "Release artifacts written to ${DIST_DIR}"

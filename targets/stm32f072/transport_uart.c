@@ -66,12 +66,10 @@ static void boot_uart_pin_alternate(uint32_t pin)
 
 void boot_stm32f072_uart_transport_init(void)
 {
-    const uint32_t pclk = HAL_RCC_GetPCLK1Freq();
-
     /* The USART first, idling high, then the pins: switching TX over to a
      * USART that is not running yet could put a glitch on the line. */
     boot_uart_clock_enable_and_reset();
-    BOOT_UART->BRR = (pclk + (F072_BOOT_UART_BAUD / 2U)) / F072_BOOT_UART_BAUD; /* 16x oversampling */
+    BOOT_UART->BRR = (48000000U + (F072_BOOT_UART_BAUD / 2U)) / F072_BOOT_UART_BAUD; /* PCLK, 16x oversampling */
     BOOT_UART->CR1 = USART_CR1_RE | USART_CR1_TE | USART_CR1_RXNEIE;
     BOOT_UART->CR1 |= USART_CR1_UE;
 

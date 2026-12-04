@@ -4,6 +4,7 @@
  * both, answers go out on the channel main.c locked onto.
  */
 #include "boot_platform.h"
+#include "boot_board_record.h"
 
 #include "main.h"
 
@@ -11,7 +12,18 @@
 
 void boot_stm32f072_transport_init(void)
 {
-#if defined(AFFINE_BOOT_TRANSPORT_DUAL)
+#if defined(AFFINE_PER_CHIP_BOARD) && defined(AFFINE_BOOT_TRANSPORT_DUAL)
+    const boot_board_record_t *record = boot_board_active();
+    const uint8_t transport = record ? record->transport : BOOT_BOARD_USB;
+    if ((transport & BOOT_BOARD_USB) != 0U)
+    {
+        boot_stm32f072_usb_transport_init();
+    }
+    if ((transport & BOOT_BOARD_UART) != 0U)
+    {
+        boot_stm32f072_uart_transport_init();
+    }
+#elif defined(AFFINE_BOOT_TRANSPORT_DUAL)
     boot_stm32f072_usb_transport_init();
     boot_stm32f072_uart_transport_init();
 #elif defined(AFFINE_BOOT_TRANSPORT_UART)

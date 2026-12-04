@@ -1,3 +1,4 @@
+#include "boot_target_ids.h"
 /* Real adapter/descriptors + TinyUSB headers, with host-only I/O fakes. */
 #include <assert.h>
 #include <stdio.h>
@@ -51,7 +52,7 @@ int main(void)
 {
     boot_rp2350_usb_init();
     const tusb_desc_device_t *dev = (const void *)tud_descriptor_device_cb();
-    assert(dev->idVendor == 0xAFF1 && dev->idProduct == 0x52B4 && dev->bMaxPacketSize0 == 64);
+    assert(dev->idVendor == BOOT_USB_VID && dev->idProduct == BOOT_USB_PID && dev->bMaxPacketSize0 == 64);
     const uint8_t *config = tud_descriptor_configuration_cb(0);
     unsigned total = config[2] | (unsigned)config[3] << 8, bulk = 0, notify = 0;
     assert(total == TUD_CONFIG_DESC_LEN + TUD_CDC_DESC_LEN && config[4] == 2);

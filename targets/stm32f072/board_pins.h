@@ -8,6 +8,11 @@
 
 #include "stm32f0xx.h"
 
+#if defined(AFFINE_PER_CHIP_BOARD) && (defined(F072_BOOT_UART_INSTANCE) || defined(F072_BOOT_UART_BAUD) || \
+    defined(F072_BOOT_UART_GPIO) || defined(F072_BOOT_REQUEST_GPIO))
+#error "Per-chip F072 pins and baud are selected by compiled board-record profiles"
+#endif
+
 /*
  * UART transport (AFFINE_BOOT_TRANSPORT=uart or dual): USART1 on PA9 (TX) / PA10 (RX),
  * AF1, 115200 8N1. Per ST AN2606 these are also pins the MCU's ROM loader

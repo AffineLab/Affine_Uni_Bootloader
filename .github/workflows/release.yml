@@ -37,7 +37,7 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 50
 
     steps:
       - name: Check out repository
@@ -46,11 +46,13 @@ jobs:
           fetch-depth: 0
 
       - name: Select release ref
+        env:
+          RELEASE_TAG_INPUT: ${{ inputs.tag }}
         run: |
-          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag }}" ]; then
-            git checkout "${{ inputs.tag }}"
-            echo "AFFINE_RELEASE_TAG=${{ inputs.tag }}" >> "${GITHUB_ENV}"
-            echo "AFFINE_RELEASE_VERSION=${{ inputs.tag }}" >> "${GITHUB_ENV}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${RELEASE_TAG_INPUT}" ]; then
+            git checkout --detach "refs/tags/${RELEASE_TAG_INPUT}"
+            echo "AFFINE_RELEASE_TAG=${RELEASE_TAG_INPUT}" >> "${GITHUB_ENV}"
+            echo "AFFINE_RELEASE_VERSION=${RELEASE_TAG_INPUT}" >> "${GITHUB_ENV}"
           elif [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             echo "AFFINE_RELEASE_TAG=${GITHUB_REF_NAME}" >> "${GITHUB_ENV}"
             echo "AFFINE_RELEASE_VERSION=${GITHUB_REF_NAME}" >> "${GITHUB_ENV}"
@@ -64,12 +66,28 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             cmake \
+            curl \
             gcc-arm-none-eabi \
+            g++ \
             git \
             libnewlib-arm-none-eabi \
+            libstdc++-arm-none-eabi-newlib \
             ninja-build \
             openssl \
             python3
+
+      - name: Install xPack RISC-V GCC 15.2.0-1 (release SHA-256)
+        run: |
+          version=15.2.0-1
+          archive="xpack-riscv-none-elf-gcc-${version}-linux-x64.tar.gz"
+          url="https://github.com/xpack-dev-tools/riscv-none-elf-gcc-xpack/releases/download/v${version}"
+          mkdir -p "$RUNNER_TEMP/ch32-toolchain"
+          cd "$RUNNER_TEMP/ch32-toolchain"
+          curl --fail --location --retry 3 -O "${url}/${archive}"
+          curl --fail --location --retry 3 -O "${url}/${archive}.sha"
+          sha256sum --check "${archive}.sha"
+          tar -xzf "$archive"
+          echo "$PWD/xpack-riscv-none-elf-gcc-${version}/bin" >> "$GITHUB_PATH"
 
       - name: Prepare production release keys
         env:
@@ -94,6 +112,7 @@ jobs:
       - name: Build release artifacts
         env:
           AFFINE_RELEASE_PRODUCTION_REQUIRE_ANTI_ROLLBACK: ${{ inputs.require_anti_rollback || 'false' }}
+          AFFINE_ESP32S3_DOCKER: "1"
         run: bash tools/release.sh
 
       - name: Upload release artifacts
@@ -110,6 +129,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="${AFFINE_RELEASE_TAG}"
+          assets=()
+          for path in dist/release/*; do
+            if [ -f "$path" ]; then assets+=("$path"); fi
+          done
           release_flags=()
           draft="true"
           prerelease="false"
@@ -127,10 +150,10 @@ jobs:
           fi
 
           if gh release view "${tag}" >/dev/null 2>&1; then
-            gh release upload "${tag}" dist/release/* --clobber
+            gh release upload "${tag}" "${assets[@]}" --clobber
           else
-            gh release create "${tag}" dist/release/* \
-              --target "${GITHUB_SHA}" \
+            gh release create "${tag}" "${assets[@]}" \
+              --target "$(git rev-parse HEAD)" \
               --title "${tag}" \
               --notes-file dist/release/RELEASE_NOTES.md \
               "${release_flags[@]}"

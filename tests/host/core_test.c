@@ -11,8 +11,14 @@
 #include "sim_os.h"
 
 #include "bootloader.h"
+#include "boot_target_ids.h"
 #include "boot_platform.h"
 #include "boot_security.h"
+#if defined(AFFINE_PER_CHIP_BOARD)
+#include "boot_board_record.h"
+static bool configured = true;
+bool boot_board_configured(void) { return configured; }
+#endif
 
 #define FLASH_BASE 0x08000000UL
 #define FLASH_SIZE 0x20000UL
@@ -29,10 +35,10 @@ static const boot_target_config_t g_cfg = {
     .erase_size = 0x2000UL,
     .write_size = 8UL,
     .max_chunk_size = 256UL,
-    .target_id = 0x47343331UL,
-    .board_id = 0x4D414931UL,
+    .target_id = BOOT_TARGET_ID_STM32G431,
+    .board_id = BOOT_BOARD_ID_MAI_G431,
     .board_revision = 1UL,
-    .flash_layout_id = 0x47343341UL,
+    .flash_layout_id = BOOT_LAYOUT_ID_G431_A,
 };
 
 static uint8_t *g_flash;
@@ -148,7 +154,7 @@ static uint32_t last_status(void) { return ((boot_status_response_t *)g_rsp)->st
 
 static void begin(const boot_manifest_t *m, uint32_t image_len, uint32_t crc, uint32_t flags, uint32_t sv)
 {
-    boot_begin_request_t b = {g_cfg.target_id, g_cfg.board_id, g_cfg.flash_layout_id, image_len, crc,
+    boot_begin_request_t b = {g_cfg.target_id, m ? m->board_id : g_cfg.board_id, g_cfg.flash_layout_id, image_len, crc,
                               m ? m->firmware_version : 1U, m ? m->flags : flags, m ? m->security_version : sv,
                               m ? m->min_source_version : 0U};
     xsend(BOOT_OP_BEGIN, &b, sizeof(b));
@@ -344,6 +350,91 @@ int main(int argc, char **argv)
     bootloader_try_boot_app(&g_ctx);
     CHECK(g_jumps == 1);
     printf("T1 unsigned flow done\n");
+
+#if defined(AFFINE_PER_CHIP_BOARD)
+    configured = false;
+    reset_ctx(false);
+    xsend(BOOT_OP_GET_DEVICE_INFO, NULL, 0);
+    const boot_device_info_response_t *info = (const boot_device_info_response_t *)g_rsp;
+    CHECK((info->capabilities & BOOT_BOARD_UNPROVISIONED_CAP) != 0U);
+    g_jumps = g_erase_calls = g_data_writes = 0;
+    bootloader_try_boot_app(&g_ctx);
+    const uint16_t blocked[] = {BOOT_OP_BEGIN, BOOT_OP_SET_MANIFEST, BOOT_OP_DATA, BOOT_OP_COMMIT,
+                                BOOT_OP_CLEAR_METADATA, BOOT_OP_BOOT_APP};
+    for (size_t i = 0; i < sizeof(blocked) / sizeof(*blocked); ++i)
+    {
+        xsend(blocked[i], NULL, 0);
+        CHECK(last_error() == BOOT_ERR_BAD_TARGET);
+    }
+    CHECK(g_jumps == 0 && g_erase_calls == 0 && g_data_writes == 0);
+    configured = true;
+
+    boot_target_config_t legacy = g_cfg;
+    legacy.target_id = LEGACY_BOOT_TARGET_ID_STM32G431;
+    legacy.board_id = LEGACY_BOOT_BOARD_ID_MAI_G431;
+    legacy.flash_layout_id = LEGACY_BOOT_LAYOUT_ID_G431_A;
+    for (uint32_t copy = 0; copy < boot_metadata_copy_count(&g_cfg); ++copy)
+    {
+        boot_metadata_t *installed = (boot_metadata_t *)(uintptr_t)copy_addr(copy);
+        installed->target_id = legacy.target_id;
+        installed->board_id = legacy.board_id;
+        installed->flash_layout_id = legacy.flash_layout_id;
+        boot_metadata_update_crc(installed);
+        boot_security_state_prepare(&legacy,
+            (boot_security_state_t *)(uintptr_t)boot_security_state_copy_address(&legacy, copy), 99U);
+    }
+    reset_ctx(false);
+    bootloader_try_boot_app(&g_ctx);
+    CHECK(g_jumps == 0 && !boot_security_state_select_valid(&g_cfg, &st));
+    CHECK(!boot_metadata_select_valid(&g_cfg, &md.metadata));
+    boot_begin_request_t incompatible = {legacy.target_id, legacy.board_id, legacy.flash_layout_id, img_len, crc, 1};
+    xsend(BOOT_OP_BEGIN, &incompatible, sizeof(incompatible));
+    CHECK(last_error() == BOOT_ERR_BAD_TARGET && g_erase_calls == 0);
+    incompatible.target_id = g_cfg.target_id;
+    incompatible.flash_layout_id = g_cfg.flash_layout_id;
+    incompatible.board_id = BOOT_BOARD_WILDCARD(BOOT_TARGET_ID_STM32H503);
+    xsend(BOOT_OP_BEGIN, &incompatible, sizeof(incompatible));
+    CHECK(last_error() == BOOT_ERR_BAD_TARGET && g_erase_calls == 0);
+    incompatible.board_id = UINT32_MAX;
+    xsend(BOOT_OP_BEGIN, &incompatible, sizeof(incompatible));
+    CHECK(last_error() == BOOT_ERR_BAD_TARGET && g_erase_calls == 0);
+    begin(NULL, img_len, crc, 0, 0);
+    CHECK(last_error() == 0 && send_data(img, img_len) == 0);
+    commit(img_len, crc);
+    CHECK(last_error() == 0 && boot_security_state_select_valid(&g_cfg, &st) && st.rollback_floor_version == 0);
+
+    reset_ctx(false);
+    img[64] ^= 1; /* Break the test app marker in an otherwise valid app. */
+    incompatible.board_id = BOOT_BOARD_WILDCARD(g_cfg.target_id);
+    incompatible.image_crc32 = boot_crc32_update(0, img, img_len);
+    xsend(BOOT_OP_BEGIN, &incompatible, sizeof(incompatible));
+    CHECK(last_error() == 0 && send_data(img, img_len) == 0);
+    commit(img_len, incompatible.image_crc32);
+    CHECK(last_error() == BOOT_ERR_BAD_TARGET);
+    img[64] ^= 1;
+
+    reset_ctx(false);
+    g_erase_calls = 0;
+    boot_manifest_t wildcard;
+    memcpy(&wildcard, load("wildcard.manifest", &mlen), sizeof(wildcard));
+    begin(&wildcard, img_len, crc, 0, 0);
+    CHECK(last_error() == 0 && g_erase_calls == 0);
+    boot_manifest_t forged = wildcard;
+    forged.signature[0] ^= 1;
+    xsend(BOOT_OP_SET_MANIFEST, &forged, sizeof(forged));
+    CHECK(last_error() == BOOT_ERR_SIGNATURE && g_erase_calls == 0);
+    xsend(BOOT_OP_SET_MANIFEST, &wildcard, sizeof(wildcard));
+    CHECK(last_error() == 0);
+    CHECK(send_data(img, img_len) == 0);
+    commit(img_len, crc);
+    CHECK(last_error() == 0 && last_status() == BOOT_STATUS_COMMITTED);
+    CHECK(((boot_metadata_t *)(uintptr_t)copy_addr(0))->board_id == BOOT_BOARD_WILDCARD(g_cfg.target_id));
+    reset_ctx(false);
+    bootloader_try_boot_app(&g_ctx);
+    CHECK(g_jumps == 1);
+    printf(g_failures ? "%d FAILURE(S)\n" : "ALL PASS\n", g_failures);
+    return g_failures ? 1 : 0;
+#endif
 
     /* --- T2: boot request latched at init, survives host traffic --- */
     reset_ctx(true);

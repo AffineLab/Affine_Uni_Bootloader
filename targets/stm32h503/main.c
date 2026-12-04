@@ -1,10 +1,11 @@
 #include "main.h"
+#include "boot_board_record.h"
 
 #include <string.h>
 
 #include "bootloader.h"
 #include "usb.h"
-#include "usb_device.h"
+#include "targets/common/stm32_usb_pma.h"
 
 #define BOOT_USB_RX_FIFO_SIZE  1024U
 #define BOOT_USB_DRAIN_CHUNK    64U
@@ -58,19 +59,20 @@ void boot_stm32h503_poll(void)
 
 void SystemClock_Config(void)
 {
-    RCC_OscInitTypeDef osc = {0};
-
     __HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE0);
     while (!__HAL_PWR_GET_FLAG(PWR_FLAG_VOSRDY))
     {
     }
 
-    osc.OscillatorType = RCC_OSCILLATORTYPE_HSI48;
-    osc.HSI48State = RCC_HSI48_ON;
-    osc.PLL.PLLState = RCC_PLL_NONE;
-    if (HAL_RCC_OscConfig(&osc) != HAL_OK)
+    /* SystemInit leaves SYSCLK at undivided HSI64. USB alone uses HSI48. */
+    const uint32_t start = HAL_GetTick();
+    RCC->CR |= RCC_CR_HSI48ON;
+    while ((RCC->CR & RCC_CR_HSI48RDY) == 0U)
     {
-        Error_Handler();
+        if ((HAL_GetTick() - start) > 2U) /* STM32H5 HAL HSI48 timeout. */
+        {
+            Error_Handler();
+        }
     }
 
     SystemCoreClock = HSI_VALUE;
@@ -87,6 +89,10 @@ void Error_Handler(void)
 
 int main(void)
 {
+#if defined(AFFINE_PER_CHIP_BOARD)
+    boot_board_init();
+#endif
+
     uint32_t boot_wait_start_ms;
 
     memset((void *)g_usb_rx_fifo, 0, sizeof(g_usb_rx_fifo));
@@ -95,7 +101,17 @@ int main(void)
 
     bootloader_init(&g_bootloader);
 
-    HAL_Init();
+#if (PREFETCH_ENABLE != 0U)
+    __HAL_FLASH_PREFETCH_BUFFER_ENABLE();
+#endif
+    HAL_NVIC_SetPriorityGrouping(NVIC_PRIORITYGROUP_4);
+    SystemCoreClock = HSI_VALUE;
+    HAL_SYSTICK_CLKSourceConfig(SYSTICK_CLKSOURCE_HCLK);
+    if (HAL_InitTick(TICK_INT_PRIORITY) != HAL_OK)
+    {
+        Error_Handler();
+    }
+    HAL_MspInit();
     SystemClock_Config();
     MX_USB_PCD_Init();
     MX_USB_DEVICE_Init();

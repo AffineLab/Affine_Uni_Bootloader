@@ -7,9 +7,13 @@
 #define BOOT_AT32_REQUEST_ADDRESS 0x20019700UL
 #define BOOT_AT32_REQUEST_SIGNATURE 0x424F4F54UL
 /* Proposed reference-board ID and PID: confirm before releasing hardware. */
-#define BOOT_AT32_USB_VID 0xAFF1U
-#define BOOT_AT32_USB_PID 0x52B3U
+#define BOOT_AT32_USB_VID BOOT_USB_VID
+#define BOOT_AT32_USB_PID BOOT_USB_PID_FOR(AT32F405)
 
+#if defined(AFFINE_PER_CHIP_BOARD) && !defined(AFFINE_BOARD_TEMPLATE)
+#include "boot_board_record.h"
+#define g_target_config g_board_target
+#else
 static const boot_target_config_t g_target_config = {
     .flash_base = 0x08000000UL,
     .flash_size = 256UL * 1024UL,
@@ -27,5 +31,7 @@ static const boot_target_config_t g_target_config = {
     .board_revision = 1UL,
     .flash_layout_id = BOOT_LAYOUT_ID_A405_A
 };
+
+#endif
 
 #endif

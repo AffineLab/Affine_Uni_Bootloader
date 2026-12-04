@@ -2,12 +2,14 @@
 #include "usb_hw.h"
 #include "ch32v20x_usbfs_device.h"
 
+#if !defined(AFFINE_CH32_USB_MERGED)
 struct boot_ch32_line_state Uart =
 {
     {
         0x00, 0xC2, 0x01, 0x00, 0, 0, 8, 0
     }
 };
+#endif
 
 void boot_ch32_hw_init(void)
 {

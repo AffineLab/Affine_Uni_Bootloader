@@ -30,9 +30,15 @@ import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parents[1]
+sys.path.insert(0, str(REPO / "tools"))
+from check_ch32 import check_startup
+from updater_generator_test import check_arm as check_arm_capsules, check_ch32 as check_ch32_capsules
+from provision_review_test import check_provision_review
+from boot_ids import IDS, target_id, wildcard
+from ids_test import check_ids
 TOOL = REPO / "tools" / "boot_test.py"
 AES_KEY = "00112233445566778899aabbccddeeff"
-TARGET_ID = "0x47343331"
+TARGET_ID = hex(target_id("stm32g431"))
 CORE_SOURCES = [REPO / "src" / f"{name}.c" for name in ("bootloader", "boot_protocol", "boot_image", "boot_security", "boot_crypto")]
 
 results: list[tuple[str, bool]] = []
@@ -54,6 +60,64 @@ def must(cmd: list, **kwargs) -> subprocess.CompletedProcess:
     return r
 
 
+def run_updater_test(cc, out, stem, source, label, flags=(), optimize="-O2"):
+    exe = out / (stem + ".exe" if os.name == "nt" else stem)
+    must([cc, "-std=c11", optimize, "-Wall", "-Wextra", "-Werror", *flags,
+          f"-I{REPO}", f"-I{REPO / 'include'}", HERE / source,
+          REPO / "targets/common/boot_updater.c", REPO / "src/boot_protocol.c",
+          REPO / "src/boot_crypto.c", "-o", exe])
+    result = run([exe])
+    (out / "logs" / (stem + ".log")).write_text(result.stdout + result.stderr)
+    check(label, result.returncode == 0 and "ALL PASS" in result.stdout)
+
+
+def run_board_tests(cc, out, core, fixtures):
+    check_ids()
+    check("New and legacy USB PID discovery and scoped application wildcard", True)
+    check_provision_review()
+    check("Provisioning guard profiles, Keychip policy and compact record slots", True)
+    logs = out / "logs"
+    suffix = ".exe" if os.name == "nt" else ""
+    common = [cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", f"-I{REPO}", f"-I{REPO / 'include'}"]
+    pma = out / ("stm32_pma_usb" + suffix)
+    must([*common, HERE / "stm32_pma_usb_test.c", REPO / "targets/common/stm32_usb_pma.c", "-o", pma])
+    result = run([pma])
+    (logs / "stm32_pma_usb.log").write_text(result.stdout + result.stderr)
+    check("STM32 PMA CDC (control and data endpoint fakes)", result.returncode == 0 and "ALL PASS" in result.stdout)
+    pcd = out / ("stm32_pcd" + suffix)
+    must([*common, "-DSTM32F072xB", f"-I{HERE / 'stm32_pcd_stub'}", HERE / "stm32_pcd_test.c",
+          REPO / "targets/common/stm32_usb_pma.c", REPO / "targets/common/stm32_usb_pcd.c", "-o", pcd])
+    result = run([pcd])
+    (logs / "stm32_pcd.log").write_text(result.stdout + result.stderr)
+    check("STM32 PMA register setup and 50 ms detach (PCD fakes)", result.returncode == 0 and "ALL PASS" in result.stdout)
+    board = out / ("board_updater" + suffix)
+    must([*common, "-DAFFINE_UPDATER_PER_CHIP", HERE / "board_updater_test.c",
+          *(REPO / "targets/common" / name for name in
+            ("boot_updater.c", "boot_updater_board.c", "boot_board_record.c", "boot_legacy_identity.c")),
+          REPO / "targets/stm32f072/blupdater/legacy_monica.c",
+          REPO / "src/boot_protocol.c", REPO / "src/boot_crypto.c", "-o", board])
+    result = run([board])
+    (logs / "board_updater.log").write_text(result.stdout + result.stderr)
+    check("Board migration, CRC, carry-forward and Lite R1 interruption boundaries",
+          result.returncode == 0 and "ALL PASS" in result.stdout, result.stdout.strip())
+    result = run([core, fixtures])
+    (logs / "board_protocol.log").write_text(result.stdout + result.stderr)
+    check("Unprovisioned protocol and signed wildcard binding", result.returncode == 0 and "ALL PASS" in result.stdout)
+    migration = out / ("lite_migration" + suffix)
+    must([*common, HERE / "lite_migration_test.c", REPO / "targets/stm32f072/blupdater/lite_migration.c",
+          REPO / "targets/common/boot_board_record.c", REPO / "src/boot_protocol.c",
+          REPO / "src/boot_crypto.c", "-o", migration])
+    guard_paths = []
+    for transport in ("usb", "uart", "dual"):
+        source = HERE / "fixtures" / f"f072-lite-rc1-{transport}-guard.hex"
+        path = fixtures / source.with_suffix(".bin").name
+        path.write_bytes(bytes.fromhex(source.read_text(encoding="ascii")))
+        guard_paths.append(path)
+    result = run([migration, *guard_paths])
+    (logs / "lite_migration.log").write_text(result.stdout + result.stderr)
+    check("Lite R1 legacy guard and last-body-page refusal checks", result.returncode == 0 and "ALL PASS" in result.stdout)
+
+
 def make_fixtures(fx: pathlib.Path) -> None:
     fx.mkdir(parents=True, exist_ok=True)
     must(["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", fx / "key.pem"])
@@ -62,8 +126,10 @@ def make_fixtures(fx: pathlib.Path) -> None:
     rng = random.Random(1)
     image = bytearray(rng.getrandbits(8) for _ in range(8192))
     image[0:8] = struct.pack("<II", 0x20008000, 0x08006101)
+    image[64:76] = struct.pack("<3I", IDS["BOOT_APP_TEST_MAGIC"], IDS["BOOT_APP_TEST_VERSION"], int(TARGET_ID, 0))
     (fx / "app.bin").write_bytes(image)
-    for name, extra in (("plain", []), ("ar9", ["--anti-rollback", "--security-version", "9"]),
+    for name, extra in (("plain", []), ("wildcard", ["--board-id", hex(wildcard(int(TARGET_ID, 0)))]),
+                        ("ar9", ["--anti-rollback", "--security-version", "9"]),
                         ("ar5", ["--anti-rollback", "--security-version", "5"])):
         must([sys.executable, TOOL, "COM0", "flash", fx / "app.bin", "--dry-run", "--target-id", TARGET_ID,
               "--manifest-key", fx / "key.pem", "--manifest-key-id", "2", *extra, "--manifest-out", fx / f"{name}.manifest"])
@@ -76,7 +142,7 @@ def make_fixtures(fx: pathlib.Path) -> None:
     (fx / "ch32-app.bin").write_bytes(ch32_image + b"\xff")
     for name, extra in (("signed", []), ("encrypted", ["--encrypted"])):
         must([sys.executable, TOOL, "COM0", "flash", fx / "ch32-odd.bin", "--dry-run",
-              "--target-id", "0x43323033", "--manifest-key", fx / "key.pem", "--manifest-key-id", "2",
+              "--target-id", hex(target_id("ch32v203")), "--manifest-key", fx / "key.pem", "--manifest-key-id", "2",
               "--anti-rollback", "--security-version", "9",
               "--manifest-nonce", "000102030405060708090A0B0C0D0E0F",
               *extra, "--manifest-out", fx / f"ch32-{name}.manifest"])
@@ -90,9 +156,10 @@ def build(cc: str, out: pathlib.Path, fx: pathlib.Path) -> dict[str, pathlib.Pat
     if os.name != "nt":
         common += ["-D_GNU_SOURCE"]  # REG_EFL for the Linux ECC signal handler.
     f072 = [f"-I{HERE / 'stub'}", f"-I{REPO / 'targets' / 'stm32f072'}", "-DAFFINE_BOOT_TRANSPORT_DUAL=1"]
-    bins = {name: out / f"{name}{exe}" for name in ("core_test", "uart_sim", "dual_sim")}
+    bins = {name: out / f"{name}{exe}" for name in ("core_test", "board_core", "uart_sim", "dual_sim")}
 
     must([*common, HERE / "core_test.c", *CORE_SOURCES, *libs, "-o", bins["core_test"]])
+    must([*common, "-DAFFINE_PER_CHIP_BOARD", "-DAFFINE_MIGRATION_IDS", HERE / "core_test.c", *CORE_SOURCES, *libs, "-o", bins["board_core"]])
     must([*common, HERE / "uart_sim.c", *CORE_SOURCES, *libs, "-o", bins["uart_sim"]])
     must([*common, *f072, "-Dmain=target_main", "-c", REPO / "targets" / "stm32f072" / "main.c", "-o", out / "f072_main.o"])
     must([*common, *f072, HERE / "dual_sim.c", out / "f072_main.o", REPO / "targets" / "stm32f072" / "transport.c",
@@ -305,21 +372,40 @@ def main() -> int:
           r.returncode == 0 and "ALL PASS" in r.stdout)
 
     # Source fixtures exercise the guard; both real adapted files are checked in CI.
-    import runpy
-    startup_check = runpy.run_path(str(REPO / "tools/check_ch32.py"))["check_startup"]
     good_startup = "handle_reset:\nli t0, 0x1888\ncsrw mstatus, t0\njal SystemInit\nmret\n"
-    startup_check(good_startup)
+    check_startup(good_startup)
     guard_ok = True
     for bad in (good_startup.replace("0x1888", "0x88"),
                 good_startup.replace("0x1888", "0x8088"),
                 good_startup.replace("jal SystemInit\nmret", "mret\ncsrw mstatus, t0"),
                 good_startup.replace("mret", "nop")):
         try:
-            startup_check(bad)
+            check_startup(bad)
         except ValueError:
             continue
         guard_ok = False
     check("CH32 startup requires mstatus=0x1888 before mret (host fixtures)", guard_ok)
+
+    run_updater_test(args.cc, out, "boot_updater_test", "boot_updater_test.c",
+                     "Shared boot updater (default/strict, D6 classifier, E339, 102 interruptions, reset/halt)",
+                     optimize="-O1")
+    check_ch32_capsules(out / "updater-generator")
+    check("Updater capsule generator (default/strict, D6 classifier, ELF/BIN and IDs)", True)
+    for target, flags in (("AT32", ["-DTEST_AT32"]), ("H503", [])):
+        run_updater_test(args.cc, out, f"arm_updater_{target}", "arm_updater_test.c",
+                         f"{target} updater (word/quadword units, ECC, metadata, reset/halt, interruptions)", flags)
+    check_arm_capsules(out / "arm-updater-generator")
+    check("Arm updater capsules (ELF/BIN, variants, layouts, default/strict)", True)
+    for target, flags in (
+        ("G431", ["-DAFFINE_UPDATER_G431", "-DAFFINE_UPDATER_GUARD_FIRST"]),
+        ("F072", []),
+        ("F072 Lite", ["-DAFFINE_UPDATER_KEEP_GUARD"]),
+        ("RP2350", ["-DTEST_RP2350"]),
+        ("ESP32-S3", ["-DTEST_ESP32S3"]),
+    ):
+        stem = "platform_updater_" + target.lower().replace(" ", "_")
+        run_updater_test(args.cc, out, stem, "platform_updater_test.c",
+                         f"{target} updater (flash units, identity, order and interruption boundaries)", flags)
 
     r = run([bins["core_test"], fx], timeout=600)
     (logs / "core_test.log").write_text(r.stdout + r.stderr)
@@ -327,6 +413,7 @@ def main() -> int:
         if line.startswith(("T", "FAIL", "  ")):
             print(f"      {line}")
     check("core_test", r.returncode == 0 and "ALL PASS" in r.stdout)
+    run_board_tests(args.cc, out, bins["board_core"], fx)
 
     uart_tests(bins["uart_sim"], fx, logs)
     dual_tests(bins["dual_sim"], fx, logs)
@@ -336,7 +423,7 @@ def main() -> int:
         includes = ["libraries/cmsis/cm4/device_support", "libraries/cmsis/cm4/core_support",
                     "libraries/drivers/inc", "middlewares/usb_drivers/inc", "middlewares/usbd_class/cdc"]
         command = [args.cc, "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror",
-                   "-DAT32F405CCT7", "-DAFFINE_AT32_USB_HS=0", f"-I{REPO}", f"-I{REPO / 'include'}",
+                   "-DAT32F405CCT7", "-DAFFINE_PER_CHIP_BOARD=1", f"-I{REPO}", f"-I{REPO / 'include'}",
                    f"-I{REPO / 'targets/at32f405'}"]
         for directory in includes:
             command += ["-isystem", str(sdk / directory)]

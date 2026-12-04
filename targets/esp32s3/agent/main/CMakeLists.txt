@@ -7,6 +7,9 @@ idf_component_register(SRCS "main.c" "platform.c" "usb.c" "log_cdc.c"
     REQUIRES affine_esp_boot app_update esp_timer esp_system spi_flash esp_hw_support
         bootloader_support esp_tinyusb esp_hal_usb)
 target_compile_definitions(${COMPONENT_LIB} PRIVATE AFFINE_BOOT_ESP32S3=1)
+if(AFFINE_LEGACY_IDS)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE AFFINE_LEGACY_IDS=1)
+endif()
 if(CONFIG_SPIRAM)
     message(FATAL_ERROR "The ESP32-S3 agent requires PSRAM disabled")
 endif()

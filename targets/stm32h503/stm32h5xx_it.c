@@ -35,11 +35,6 @@ void DebugMon_Handler(void)
 {
 }
 
-void SysTick_Handler(void)
-{
-    HAL_IncTick();
-}
-
 void USB_DRD_FS_IRQHandler(void)
 {
     HAL_PCD_IRQHandler(&hpcd_USB_DRD_FS);

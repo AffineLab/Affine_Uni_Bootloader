@@ -1,7 +1,9 @@
 #include "at32f402_405.h"
+#include "boot_board_record.h"
 #include "bootloader.h"
 #include "boot_platform.h"
 #include "usb.h"
+#include "usb_ports.h"
 
 static bootloader_t g_bootloader;
 static volatile uint32_t g_millis;
@@ -44,19 +46,39 @@ static void clock_init(void)
     flash_psr_set(FLASH_WAIT_CYCLE_6);
     crm_periph_clock_enable(CRM_PWC_PERIPH_CLOCK, TRUE);
     pwc_ldo_output_voltage_set(PWC_LDO_OUTPUT_1V3);
-#if AFFINE_AT32_USB_HS
-    /* virtual_comport example: HEXT12 * 72 / 4 = 216 MHz;
-     * PLLU = HEXT12 * 72 / 18 = 48 MHz. HS PHY uses HEXT12. */
-    crm_clock_source_enable(CRM_CLOCK_SOURCE_HEXT, TRUE);
-    while (crm_hext_stable_wait() == ERROR)
+#if defined(AFFINE_PER_CHIP_BOARD)
+    const boot_board_record_t *board = boot_board_active();
+    const uint8_t peripheral = board ? board->usb_peripheral : 0U;
+    bool hext_ready = false;
+    if (peripheral != AT32_USB_FS1)
     {
-        boot_platform_watchdog_kick();
+        crm_clock_source_enable(CRM_CLOCK_SOURCE_HEXT, TRUE);
+        hext_ready = crm_hext_stable_wait() == SUCCESS;
+        if (!hext_ready) crm_clock_source_enable(CRM_CLOCK_SOURCE_HEXT, FALSE);
     }
-    crm_pll_config(CRM_PLL_SOURCE_HEXT, 72U, 1U, CRM_PLL_FP_4);
+    const uint8_t ports = boot_at32_usb_ports(peripheral, hext_ready);
+    boot_at32_usb_set_ports(ports);
+    const bool use_hs = (ports & AT32_USB_HS) != 0U;
 #else
-    /* acc/calibration example: HICK8 * 108 / 4 = 216 MHz. */
-    crm_pll_config(CRM_PLL_SOURCE_HICK, 108U, 1U, CRM_PLL_FP_4);
+    const bool use_hs = AFFINE_AT32_USB_HS;
 #endif
+    if (use_hs)
+    {
+        /* HEXT12 * 72 / 4 = 216 MHz; PLLU = HEXT12 * 72 / 18 = 48 MHz. */
+#if !defined(AFFINE_PER_CHIP_BOARD)
+        crm_clock_source_enable(CRM_CLOCK_SOURCE_HEXT, TRUE);
+        while (crm_hext_stable_wait() == ERROR)
+        {
+            boot_platform_watchdog_kick();
+        }
+#endif
+        crm_pll_config(CRM_PLL_SOURCE_HEXT, 72U, 1U, CRM_PLL_FP_4);
+    }
+    else
+    {
+        /* HICK8 * 108 / 4 = 216 MHz. */
+        crm_pll_config(CRM_PLL_SOURCE_HICK, 108U, 1U, CRM_PLL_FP_4);
+    }
     crm_pllu_div_set(CRM_PLL_FU_18);
     crm_clock_source_enable(CRM_CLOCK_SOURCE_PLL, TRUE);
     while (crm_flag_get(CRM_PLL_STABLE_FLAG) != SET)
@@ -74,26 +96,29 @@ static void clock_init(void)
     crm_auto_step_mode_enable(FALSE);
     system_core_clock_update();
 
-#if AFFINE_AT32_USB_HS
-    crm_pllu_output_set(TRUE);
-    while (crm_flag_get(CRM_PLLU_STABLE_FLAG) != SET)
+    if (use_hs)
     {
-        boot_platform_watchdog_kick();
+        crm_pllu_output_set(TRUE);
+        while (crm_flag_get(CRM_PLLU_STABLE_FLAG) != SET)
+        {
+            boot_platform_watchdog_kick();
+        }
+        crm_usb_clock_source_select(CRM_USB_CLOCK_SOURCE_PLLU);
+        crm_usb_phy12_clock_select(CRM_USB_PHY12_CLOCK_HEXT_DIV_1);
+        crm_periph_clock_enable(CRM_OTGHSPHY_PERIPH_CLOCK, TRUE);
     }
-    crm_usb_clock_source_select(CRM_USB_CLOCK_SOURCE_PLLU);
-    crm_usb_phy12_clock_select(CRM_USB_PHY12_CLOCK_HEXT_DIV_1);
-    crm_periph_clock_enable(CRM_OTGHSPHY_PERIPH_CLOCK, TRUE);
-#else
-    /* SOF trimming thresholds from usb_device/virtual_comport. */
-    crm_usb_clock_source_select(CRM_USB_CLOCK_SOURCE_HICK);
-    crm_periph_clock_enable(CRM_ACC_PERIPH_CLOCK, TRUE);
-    acc_write_c1(7980U);
-    acc_write_c2(8000U);
-    acc_write_c3(8020U);
-    acc_calibration_mode_enable(ACC_CAL_HICKTRIM, TRUE);
-    /* SDK FAQ0148 workaround; PLL is already enabled. */
-    reduce_power_consumption();
-#endif
+    else
+    {
+        /* SOF trimming thresholds from usb_device/virtual_comport. */
+        crm_usb_clock_source_select(CRM_USB_CLOCK_SOURCE_HICK);
+        crm_periph_clock_enable(CRM_ACC_PERIPH_CLOCK, TRUE);
+        acc_write_c1(7980U);
+        acc_write_c2(8000U);
+        acc_write_c3(8020U);
+        acc_calibration_mode_enable(ACC_CAL_HICKTRIM, TRUE);
+        /* SDK FAQ0148 workaround; PLL is already enabled. */
+        reduce_power_consumption();
+    }
     CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
     DWT->CYCCNT = 0U;
     DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
@@ -106,6 +131,10 @@ void __libc_init_array(void)
 
 int main(void)
 {
+#if defined(AFFINE_PER_CHIP_BOARD)
+    boot_board_init();
+#endif
+
     clock_init();
     bootloader_init(&g_bootloader);
     boot_at32_usb_init();

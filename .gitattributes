@@ -1,0 +1,9 @@
+* text=auto eol=lf
+
+*.bin binary !eol
+*.elf binary !eol
+*.uf2 binary !eol
+
+# Leave vendor and dependency checkouts under their existing rules.
+third_party/** !text !eol !diff !merge
+targets/esp32s3/agent/dependencies.lock !text !eol

@@ -29,6 +29,8 @@ SECTIONS
 
   ASSERT(SIZEOF(.isr_vector) == 0xC0, "the boot info record is expected right behind the vector table")
 
+  .board_record 0x080007C0 : { KEEP(*(.board_record)) } > FLASH
+
   .text :
   {
     . = ALIGN(4);

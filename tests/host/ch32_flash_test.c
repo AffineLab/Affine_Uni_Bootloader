@@ -8,6 +8,7 @@
 #include "targets/ch32v203/app_entry.h"
 #include "ch32v20x.h"
 #include "targets/ch32v203/flash_hw.h"
+#include "targets/ch32v203/systick.h"
 
 static uint8_t *flash;
 static unsigned erases, programs, kicks, unlocks, locks;
@@ -448,7 +449,8 @@ static void test_updates(const char *directory)
         assert(boot_metadata_select_valid(&g_target_config, &metadata));
         assert(boot_image_is_committed_and_valid(&g_target_config, &metadata));
         boot_security_state_t state;
-        assert(boot_security_state_select_valid(&g_target_config, &state) == (mode != 0U));
+        const uint32_t floor = mode ? manifest.security_version : 0U;
+        assert(boot_security_state_select_valid(&g_target_config, &state) && state.rollback_floor_version == floor);
         send_request(BOOT_OP_VERIFY_IMAGE, NULL, 0U);
         boot_verify_image_response_t verify;
         memcpy(&verify, response, sizeof(verify));
@@ -456,12 +458,34 @@ static void test_updates(const char *directory)
         send_request(BOOT_OP_CLEAR_METADATA, NULL, 0U);
         assert(last_error() == BOOT_ERR_NONE);
         assert(!boot_metadata_select_valid(&g_target_config, NULL));
-        assert(boot_security_state_select_valid(&g_target_config, &state) == (mode != 0U));
+        assert(boot_security_state_select_valid(&g_target_config, &state) && state.rollback_floor_version == floor);
+    }
+}
+
+static void test_systick_millis(void)
+{
+    const uint64_t edges[] = {0, 1, 47999, 48000, 48001, UINT32_MAX,
+                             (uint64_t)UINT32_MAX + 1U, UINT64_C(1) << 48,
+                             (UINT64_C(1) << 32) * 48000U - 1U,
+                             (UINT64_C(1) << 32) * 48000U, UINT64_MAX};
+    for (size_t i = 0; i < sizeof(edges) / sizeof(edges[0]); ++i)
+    {
+        const uint64_t ticks = edges[i];
+        assert(boot_ch32_systick_millis((uint32_t)(ticks >> 32U), (uint32_t)ticks) ==
+               (uint32_t)(ticks / 48000U));
+    }
+    uint64_t ticks = 1U;
+    for (unsigned i = 0; i < 4096U; ++i)
+    {
+        ticks = ticks * UINT64_C(6364136223846793005) + 1U;
+        assert(boot_ch32_systick_millis((uint32_t)(ticks >> 32U), (uint32_t)ticks) ==
+               (uint32_t)(ticks / 48000U));
     }
 }
 
 int main(int argc, char * * argv)
 {
+    test_systick_millis();
     flash = sim_map_flash(0x08000000, 65536);
     assert(flash);
     fill_erased(BOOT_CH32_FLASH_BASE, BOOT_CH32_FLASH_SIZE);

@@ -24,8 +24,8 @@ __pycache__/
 *.map
 *.o
 *.obj
+*.uf2
+!tests/host/fixtures/f072-lite-rc1-*-guard.hex
 
 # Local documentation drafts
 /docs/
-**/README.md
-!/README.md

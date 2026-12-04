@@ -1,16 +1,24 @@
 # RP2350 secure Arm reference port
 
-Standalone CMake project, `PICO_PLATFORM=rp2350-arm-s`. `AFFINE_RP2350_BOARD`
-selects `pico2` (default, SDK `PICO_BOARD=pico2`) or `rp2354` (RP2350 with
-2 MiB in-package flash, [boards/affine_rp2354.h](boards/affine_rp2354.h): 12 MHz
-crystal, no board pins used, so it also suits RP2354B). Both builds share the
-target, layout and USB identity and differ only in board ID.
-No RISC-V, Non-secure execution, core-1 launch, OTP access, hardware secure boot,
-partition-table provisioning, or bootloader self-update is implemented.
-All identities are **proposals**: target R235 `0x52323335`, layout R23A
-`0x52323341`, boards Pico 2 R23P `0x52323350` and RP2354 R354 `0x52333534`,
-revision 1, USB `AFF1:52B4`. Metadata and security state record the board ID, so
-after switching between the two builds the application must be flashed again.
+The standalone CMake project uses `PICO_PLATFORM=rp2350-arm-s` and builds one
+image for Pico 2 and RP2354. It uses the Pico 2 SDK configuration and a common
+2 MiB contract. For legacy migration fixtures, disable
+`AFFINE_PER_CHIP_BOOTLOADER` and select `AFFINE_RP2350_BOARD=pico2` or `rp2354`.
+The RP2354 reference uses a 12 MHz crystal and no board pins.
+No RISC-V, Non-secure execution, core-1 launch, OTP writes, hardware secure boot,
+or partition-table provisioning is implemented.
+Target `5` uses layout `0x00050001`, board `0x00050001` on Pico 2 and
+`0x00050002` on RP2354. The board revision is 1 and the USB identity is
+`AFF1:52BF`. Metadata and security state record the board ID.
+
+## Migration to numeric IDs
+
+The bootloader refuses installed applications with legacy IDs and waits for
+a fresh install. Probe for the numeric IDs and reflash the application with
+those IDs. Regenerate any signed manifest. The security state under the old
+IDs is ignored. The next successful application install rebuilds it from a
+rollback floor of zero. Signed installations lose the previous rollback
+protection during this transition.
 
 ## Dependencies and build
 
@@ -27,7 +35,7 @@ No signing/encryption/OTP command is invoked in the build.
 
 ```sh
 cmake -S targets/rp2350 -B build-rp2350 -G Ninja \
-  -DCMAKE_BUILD_TYPE=MinSizeRel -DAFFINE_RP2350_BOARD=pico2 \
+  -DCMAKE_BUILD_TYPE=MinSizeRel \
   -DPICO_SDK_PATH=/path/to/pico-sdk \
   -Dpicotool_DIR=/path/to/picotool-install/picotool
 cmake --build build-rp2350
@@ -139,3 +147,54 @@ Not tested: RP2354 silicon (its flash's repeated partial-page programming, A2
 E10 behaviour), A2 silicon at all, cold power cycle and power loss during
 erase/program/commit, RUN-pin reset, USB suspend, signed images near the 8 s
 watchdog. Host fakes cover port code but not SDK drivers or MMIO.
+
+## Bootloader updater
+
+Build `rp2350_bl_updater_pico2` or `rp2350_bl_updater_rp2354` explicitly in
+the corresponding Pico SDK build. Install its BIN through Uni at
+`0x10008000`. Metadata binds the board and layout. Optional strict mode
+fingerprints the BIN/ELF pair supplied in `AFFINE_RP2350_UPDATER_CURRENT_BIN`
+and `AFFINE_RP2350_UPDATER_CURRENT_ELF`. A recognizable entry has a Thumb
+reset vector, an SRAM stack and an IMAGE_DEF in the first 4 KiB.
+
+The physical boot region is 32 KiB. The updater writes only its first
+28 KiB, leaving the sector containing the E10 block at `0x10007F00` alone.
+The packaged UF2 uses the same relocated absolute block. Erase is by 4 KiB
+sector, and program is by 256-byte SRAM-buffered page. Core 1 stays unused
+and interrupts stay masked while the SDK exits XIP, calls ROM flash
+primitives, flushes the cache, and restores XIP. See
+`pico-sdk/src/rp2_common/hardware_flash/flash.c:214-268` and
+`targets/rp2350/board_config.h:5-16`. On success or an already-current
+region the updater writes the request to watchdog scratch 0 and reboots.
+
+If flash scanning finds no bootable image, the stock Boot ROM proceeds
+to BOOTSEL with the selected interface enabled. A torn image can still
+look bootable to ROM, so confirm manual BOOTSEL on each board before testing
+cuts. See [RP2350 Boot ROM source](https://github.com/raspberrypi/pico-bootrom-rp2350/blob/master/src/main/arm/varm_boot_path.c#L860-L914).
+
+For each board, verify manual BOOTSEL with its matching bootloader UF2.
+Install the matching updater twice, then install a different compatible
+build and restore. Check scratch re-entry, the reserved sector and metadata.
+Test the other board, damaged capsule or strict-reference mismatch before
+erase. Cut power in body erase/program and while entry is being published.
+Expect BOOTSEL if ROM rejects the flash image and use manual BOOTSEL if it
+does not. XIP timing, watchdog margin, E10 and actual RP2354 flash behavior
+need board validation.
+
+## Provisioned RP2350 images
+
+Build `rp2350_bl_updater` for Pico 2 and RP2354. The common image uses the 2 MiB
+layout. The record at `0x1000014C` follows the ROM image definition inside
+the first sector. `tools/provision.py --board pico2` and `--board rp2354`
+stamp the BIN. Supply the generic UF2 with `--uf2` to stamp its corresponding
+block while preserving the E10 marker. Use manual BOOTSEL if automatic
+fallback cannot recover a torn entry. A cut between entry-sector erase and
+its final write loses both the entry and the board record. Use ROM BOOTSEL
+to install the stamped factory UF2 for the board.
+
+The optional `AFFINE_RP2350_BOARD_OTP_ROW` build setting supplies the start
+of an allocated 32-row slot. The ROM `rom_func_otp_access` read uses ECC
+with `IS_WRITE` clear. The loader uses the flash record if the ROM denies
+access or the record fails validation. No OTP rows are assigned by default.
+See pico-sdk `src/rp2_common/pico_bootrom/include/pico/bootrom.h`,
+`rom_func_otp_access`.

@@ -1,10 +1,11 @@
+#include "boot_target_ids.h"
 #include "tusb.h"
 /* Proposed Affine Pico 2 reference USB identity; confirm before release. */
 static const tusb_desc_device_t device = {
     .bLength = sizeof(tusb_desc_device_t), .bDescriptorType = TUSB_DESC_DEVICE,
     .bcdUSB = 0x0200, .bDeviceClass = TUSB_CLASS_MISC,
     .bDeviceSubClass = MISC_SUBCLASS_COMMON, .bDeviceProtocol = MISC_PROTOCOL_IAD,
-    .bMaxPacketSize0 = CFG_TUD_ENDPOINT0_SIZE, .idVendor = 0xAFF1, .idProduct = 0x52B4,
+    .bMaxPacketSize0 = CFG_TUD_ENDPOINT0_SIZE, .idVendor = BOOT_USB_VID, .idProduct = BOOT_USB_PID_FOR(RP2350),
     .bcdDevice = 0x0100, .iManufacturer = 1, .iProduct = 2, .bNumConfigurations = 1
 };
 static const uint8_t configuration[] = {

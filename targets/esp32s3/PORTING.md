@@ -6,6 +6,15 @@ lives in `ota_0`. Native USB (GPIO19/20) carries only Uni CDC protocol frames;
 UART0 at 115200 baud carries all logs through the board's USB-UART connector.
 The agent uses 16 MiB flash in DIO mode at 40 MHz, with PSRAM disabled.
 
+## Migration to numeric IDs
+
+The bootloader refuses installed applications with legacy IDs and waits for
+a fresh install. Probe for the numeric IDs and reflash the application with
+those IDs. Regenerate any signed manifest. The security state under the old
+IDs is ignored. The next successful application install rebuilds it from a
+rollback floor of zero. Signed installations lose the previous rollback
+protection during this transition.
+
 ## Build
 
 From the repository root in an IDF v6.1.1 PowerShell environment:
@@ -27,8 +36,9 @@ Keep `managed_components` ignored. The initial agent dependency fetch needs
 registry access; subsequent builds can use the verified local managed sources.
 The test app has **no managed dependencies and no TinyUSB dependency**.
 
-`tools/ci_esp32s3.sh` sources `$IDF_PATH/export.sh` on Linux, builds both
-projects, prints IDF sizes and exact BIN lengths, rejects partition overflow,
+`tools/ci_esp32s3.sh` sources `$IDF_PATH/export.sh` on Linux, builds the
+factory firmware, updater and test app under `build-ci/esp32s3`, prints IDF
+sizes and exact BIN lengths, rejects partition overflow,
 and packages the real test-app BIN in three offline manifest smoke checks
 (signed; signed with Uni rollback; signed/encrypted with Uni rollback).
 Those checks generate an ephemeral RSA key; they do not validate the device's
@@ -108,14 +118,11 @@ or the pinned managed component as marked. No IDF v5 API layout is assumed.
 | Milliseconds, watchdog, restart | `components/esp_timer/include/esp_timer.h`: `esp_timer_get_time`; `components/esp_system/include/esp_task_wdt.h`: status/add/reset; `esp_system.h`: `esp_restart` and reset reasons. Main subscribes to the initialized task WDT and also yields regularly for watched idle tasks during erase/CRC/SHA. |
 | CDC and serial descriptor | Managed `espressif__esp_tinyusb` 3.0.1: `include/tinyusb.h`, `include/tinyusb_default_config.h`, `include/tinyusb_cdc_acm.h`, `tinyusb_cdc_acm.c`, `usb_descriptors.c`, `Kconfig`. Default descriptors use our VID/PID/strings and the base MAC as twelve uppercase hex digits. RX callbacks run in the TinyUSB task and only drain bytes into an 8 KiB FreeRTOS stream buffer. One main task owns the core and TX queue. |
 
-## Proposed identities and protocol
+## Identities and protocol
 
-Confirm all identities before release:
-
-- Target ES3S: `0x45533353`.
-- WeAct N16R8 board ES3W: `0x45533357`, revision 1.
-- Layout ES3A: `0x45533341`.
-- Native CDC VID:PID: `AFF1:52B6`.
+- Target `7`.
+- WeAct N16R8 board and layout `0x00070001`, board revision 1.
+- Native CDC VID:PID `AFF1:52BF`.
 - Manufacturer `Affine`, product `Affine Uni Bootloader ES3S`, serial from MAC.
 
 The five shared core files implement the unchanged Uni protocol, manifest v3,
@@ -127,7 +134,7 @@ development keys using `-D AFFINE_BOOT_KEYS_HEADER=<generated-header>` and the
 core's established key provisioning scheme before
 relying on authentication in a product.
 
-`tools/boot_test.py` adds only the target defaults entry. Its BEGIN timeout is
+The `tools/boot_test.py` BEGIN timeout is
 **60 s**: erasing the full 4 MiB slot (1024 sectors) took 28 s on the board when
 every sector held data, 6 s when they were blank. Transfers run at about
 60 KB/s (154 KB test app: 3.9 s end to end; 4 MiB: 70 s of DATA).
@@ -154,8 +161,8 @@ Add `-D AFFINE_BOOT_KEYS_HEADER=<header>` (from
 `CONFIG_AFFINE_AGENT_LOG_CDC` (in `sdkconfig.logcdc`, with
 `CONFIG_TINYUSB_CDC_COUNT=2`) gives:
 
-- Interface 0 (`MI_00`): the Uni protocol, unchanged. Use this port with
-  `boot_test.py`; both ports share `AFF1:52B6`.
+- Interface 0 (`MI_00`) carries the Uni protocol. Use this port with
+  `boot_test.py`. Both ports share `AFF1:52BF`.
 - Interface 2 (`MI_02`): the logs, also still on UART0. Lines wait in a 4 KiB
   ring until a host has held the port open for 200 ms (pyserial sets DTR and
   RTS in separate requests, and each line-state change can flush TinyUSB's TX
@@ -165,7 +172,7 @@ Add `-D AFFINE_BOOT_KEYS_HEADER=<header>` (from
   `RTC_CNTL_USB_CONF`, which survives `esp_restart()`; the hook disconnects,
   routes the PHY back to USB-Serial-JTAG and only then sets
   `RTC_CNTL_FORCE_DOWNLOAD_BOOT`. Without that the ROM has no USB and the host
-  keeps a dead `AFF1:52B6` device.
+  keeps a dead `AFF1:52BF` device.
 
 `tools/ci_esp32s3.sh` builds this variant and fails if the release agent has it
 enabled.
@@ -286,11 +293,47 @@ generated test RSA/AES key; the release agent was checked afterwards.
 | Full 4 MiB slot | BEGIN 6.0 s over blank sectors, 28.0 s over written ones; 4 MiB transfer 70 s (about 60 KB/s) |
 | Release build | Single CDC interface, no test hooks: device-info, unsigned flash and run, auto-boot as above |
 
-Found and fixed on the board: an erase of the image's last, partial unit was
-refused (now whole sectors); the agent slept a 10 ms tick between frames (now
-blocks on the RX buffer: 12.9 s to 3.9 s for the test app); the agent project
-ignored `-D SDKCONFIG_DEFAULTS`.
+The dual-cable UART log path remains untested on the board.
 
-Not verified: the CI job (`tools/ci_esp32s3.sh` on `espressif/idf:v6.1.1`) has
-not run yet; the dual-cable UART log path was not exercised on this board.
+## Factory bootloader updater
+
+`affine_esp32s3_bl_updater.bin` is an ESP-IDF application for `ota_0`.
+Build it with `tools/ci_esp32s3.sh` in IDF v6.1.1, or build
+`targets/esp32s3/blupdater` with `AFFINE_ESP32S3_AGENT_BIN` pointing to the
+matching factory BIN. Use the updater's application BIN through Uni.
+The IDF flash recipe from the updater build points an application BIN at
+the factory offset and is unsuitable for installing this updater.
+
+The shared engine verifies capsule CRC and SHA-256. The updater checks
+the installed partition geometry, old factory project's identity, and the
+committed Uni metadata against the complete running OTA application CRC.
+It checks the embedded image with IDF at a 64 KiB-aligned physical offset.
+Writes target the factory partition only, with 4 KiB erase and 256-byte
+buffered programming. The stock driver keeps cache-off functions in IRAM.
+The partition table, second stage and all other payload partitions stay
+outside the flash write interval. IDF's normal boot-selection operations
+update otadata and leave the security configuration alone.
+
+| Interruption point | Next reset with stock IDF rollback |
+| --- | --- |
+| Before confirming `ota_0` | A pending image is marked aborted and the complete old factory can boot. |
+| Confirmed `ota_0`, before or during factory rewrite | `ota_0` stays selected and valid. A restarted updater can resume over the damaged factory using the same committed metadata. |
+| Factory readback and IDF verification complete, before selection | The updater can restart and take its already-current path. |
+| During or after factory selection | The complete new factory can boot if otadata is now empty. Any surviving valid OTA selection can still launch the updater. The RTC request keeps factory available after a normal software restart. |
+
+See `bootloader_support/src/bootloader_utility.c:375-466,575-615`
+for boot selection and fallbacks, `app_update/esp_ota_ops.c:1189-1225`
+for confirmation, and `esp_image_format.c:901-911` for mapped-segment
+alignment. A flash failure after mutation leaves the validated OTA
+selection in place. If neither application is bootable, use the board's
+UART0 ROM download mode with esptool and the matching factory set, using
+the shipped `flasher_args.json`.
+
+First verify UART0 recovery and a same-version install, then a real factory
+update and restore. Confirm that the 4 MiB OTA slot survives. Exercise
+wrong IDs, corrupt capsule and interruption before confirmation, after
+confirmation, during each factory phase and during the final selection.
+The expected recovery paths are listed above. Cache coherency, flash
+write failure behavior, watchdog margin and rollback transitions after
+physical power loss require board checks.
 

@@ -5,6 +5,7 @@
 #include <string.h>
 #include "boot_platform.h"
 #include "targets/at32f405/usb.h"
+#include "targets/at32f405/usb_ports.h"
 #include "cdc_class.h"
 
 static uint8_t *rx_buffer;
@@ -14,6 +15,14 @@ static uint16_t last_send_length, opened_packet;
 static uint8_t received[1024];
 static size_t received_length;
 static uint8_t sent[1024];
+static bool dual_recovery;
+static usbd_core_type *destinations[2];
+static uint8_t replies[2];
+static unsigned routed;
+
+bool boot_at32_usb_has_recovery(void) { return dual_recovery; }
+void bootloader_init(bootloader_t *bootloader) { (void)bootloader; }
+void bootloader_poll(bootloader_t *bootloader) { (void)bootloader; boot_platform_transport_poll(); }
 
 uint32_t boot_at32_irq_save(void) { return 0U; }
 void boot_at32_irq_restore(uint32_t mask) { (void)mask; }
@@ -24,6 +33,7 @@ void bootloader_receive_bytes(bootloader_t *bootloader, const uint8_t *data, siz
     assert(received_length + length <= sizeof(received));
     memcpy(received + received_length, data, length);
     received_length += length;
+    if (dual_recovery) boot_platform_transport_send(data, length);
 }
 void usbd_ept_open(usbd_core_type *dev, uint8_t ep, uint8_t type, uint16_t packet)
 {
@@ -41,12 +51,17 @@ void usbd_ept_recv(usbd_core_type *dev, uint8_t ep, uint8_t *buffer, uint16_t le
 }
 void usbd_ept_send(usbd_core_type *dev, uint8_t ep, uint8_t *buffer, uint16_t length)
 {
-    (void)dev;
     assert(ep == USBD_CDC_BULK_IN_EPT && length <= sizeof(sent));
     assert((uintptr_t)buffer % 4U == 0U);
     memcpy(sent, buffer, length);
     last_send_length = length;
     ++send_calls;
+    if (dual_recovery)
+    {
+        assert(routed < 2 && length == 1);
+        destinations[routed] = dev;
+        replies[routed++] = buffer[0];
+    }
 }
 uint32_t usbd_get_recv_len(usbd_core_type *dev, uint8_t ep) { (void)dev; (void)ep; return rx_count; }
 void usbd_ctrl_recv(usbd_core_type *dev, uint8_t *buffer, uint16_t length)
@@ -177,6 +192,34 @@ static void test_control(void)
     assert(boot_usb_class.setup_handler(&g_boot_usb.dev, &setup) != USB_OK);
 }
 
+static void test_recovery(void)
+{
+    assert(boot_at32_usb_ports(0, false) == AT32_USB_FS1);
+    assert(boot_at32_usb_ports(0, true) == (AT32_USB_FS1 | AT32_USB_HS));
+    assert(boot_at32_usb_ports(AT32_USB_FS1, true) == AT32_USB_FS1);
+    assert(boot_at32_usb_ports(AT32_USB_HS, true) == AT32_USB_HS);
+    assert(boot_at32_usb_ports(AT32_USB_HS, false) == AT32_USB_FS1);
+    dual_recovery = true;
+    boot_at32_usb_prepare_recovery();
+    configure(USB_HIGH_SPEED);
+    uint8_t *hs = rx_buffer;
+    g_recovery_usb.dev.speed = USB_FULL_SPEED;
+    g_recovery_usb.dev.conn_state = USB_CONN_STATE_CONFIGURED;
+    boot_usb_class.init_handler(&g_recovery_usb.dev);
+    assert(hs != rx_buffer && rx_capacity == 64);
+    *hs = 0x80;
+    *rx_buffer = 0x53;
+    rx_count = 1;
+    received_length = 0;
+    boot_usb_class.out_handler(&g_boot_usb.dev, 1);
+    boot_usb_class.out_handler(&g_recovery_usb.dev, 1);
+    boot_at32_usb_receive(NULL);
+    boot_platform_transport_poll();
+    assert(routed == 2 && received_length == 2);
+    assert(destinations[0] == &g_recovery_usb.dev && replies[0] == 0x53);
+    assert(destinations[1] == &g_boot_usb.dev && replies[1] == 0x80);
+}
+
 int main(void)
 {
     descriptor_test(boot_usb_descriptors.get_device_configuration(), 64U, 2U);
@@ -184,10 +227,11 @@ int main(void)
     descriptor_test(boot_usb_descriptors.get_device_other_speed(), 64U, 7U);
     const usbd_desc_t *device = boot_usb_descriptors.get_device_descriptor();
     assert(device->descriptor[8] == 0xF1 && device->descriptor[9] == 0xAF);
-    assert(device->descriptor[10] == 0xB3 && device->descriptor[11] == 0x52);
+    assert(device->descriptor[10] == 0xBF && device->descriptor[11] == 0x52);
     test_speed(USB_FULL_SPEED, 64U);
     test_speed(USB_HIGH_SPEED, 512U);
     test_control();
+    test_recovery();
     puts("ALL PASS: AT32 CDC descriptors, frame buffering, ZLP, reset, suspend, control bounds");
     return 0;
 }

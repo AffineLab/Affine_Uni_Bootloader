@@ -72,12 +72,16 @@ BOOT_FLAG_VERIFY_SIGNATURE = 1 << 0
 BOOT_FLAG_ENCRYPTED_IMAGE = 1 << 1
 BOOT_FLAG_ANTI_ROLLBACK = 1 << 2
 BOOT_DEV_AES128_KEY = bytes.fromhex("fbe7832d34ef7c5406de5f8329515ab9")
+BOOT_CAP_BOARD_RECORD = 1 << 30
+BOOT_CAP_UNPROVISIONED = 1 << 31
 
 BOOT_CAP_NAMES = {
     0: "VERIFY_SIGNATURE",
     1: "ENCRYPTED_STREAM",
     2: "ANTI_ROLLBACK",
     3: "UNSIGNED_UPDATES",
+    30: "SCOPED_BOARD_WILDCARD",
+    31: "UNPROVISIONED",
 }
 
 BOOT_FLAG_NAMES = {
@@ -87,70 +91,22 @@ BOOT_FLAG_NAMES = {
 }
 
 APP_CMD_JUMP_TO_BOOTLOADER = 0x25
-DEFAULT_USB_VID = 0xAFF1
-DEFAULT_G431_BOOTLOADER_PID = 0x52B0
+from boot_ids import (USB_VID as DEFAULT_USB_VID, USB_PID, BOOTLOADER_PIDS,
+                      LEGACY_PIDS, TARGET_CHIPS, DEFAULTS, PRESETS,
+                      app_role, identity, wildcard, wildcard_sequence)
+
 DEFAULT_APP_PIDS = (0x52A5, 0x52A6)  # Mai controller role 1P / 2P
 
-TARGET_DEFAULTS = {
-    # Proposed ESP32-S3 WeAct N16R8 target, board, layout and USB identity.
-    0x45533353: {
-        "name": "esp32s3/weact-n16r8",
-        "board_id": 0x45533357,
-        "flash_layout_id": 0x45533341,
-        "bootloader_pid": 0x52B6,
-        "write_align": 4,
-        # BEGIN erases up to 1024 sectors: 28 s measured over a written 4 MiB slot.
-        "begin_timeout": 60.0,
-    },
-    # Proposed CH32V203 C8 reference board, layout and USB identities.
-    0x43323033: {
-        "name": "ch32v203/reference",
-        "board_id": 0x43323052,
-        "flash_layout_id": 0x43323041,
-        "bootloader_pid": 0x52B5,
-        "write_align": 2,
-    },
-    # Proposed RP2350 target, Pico 2 board, layout and USB identity. RP2354
-    # builds report board 0x52333534; real flashes use the device's IDs.
-    0x52323335: {
-        "name": "rp2350/pico2",
-        "board_id": 0x52323350,
-        "flash_layout_id": 0x52323341,
-        "bootloader_pid": 0x52B4,
-        "write_align": 4,
-        # BEGIN erases up to 500 sectors: 6.6 s measured on a Pico 2.
-        "begin_timeout": 12.0,
-    },
-    0x41343035: {
-        "name": "at32f405/reference",
-        # Proposed reference-board ID and USB PID; confirm before release.
-        "board_id": 0x41343052,
-        "flash_layout_id": 0x41343041,
-        "bootloader_pid": 0x52B3,
-        "write_align": 4,
-    },
-    0x46303732: {
-        "name": "stm32f072/monica_nfc",
-        "board_id": 0x4D4F4E43,
-        "flash_layout_id": 0x46303741,
-        "bootloader_pid": 0x52B2,
-        "write_align": 2,
-    },
-    0x47343331: {
-        "name": "stm32g431/mai",
-        "board_id": 0x4D414931,
-        "flash_layout_id": 0x47343341,
-        "bootloader_pid": 0x52B0,
-        "write_align": 8,
-    },
-    0x48353033: {
-        "name": "stm32h503/linneapro",
-        "board_id": 0x4C504835,
-        "flash_layout_id": 0x48353041,
-        "bootloader_pid": 0x52B1,
-        "write_align": 16,
-    },
-}
+_WRITE_ALIGNMENT = (8, 16, 2, 4, 4, 2, 4)
+TARGET_DEFAULTS = {}
+for _preset, _alignment in zip(DEFAULTS, _WRITE_ALIGNMENT):
+    _chip = PRESETS[_preset][0]
+    for _legacy in (False, True):
+        _target, _board, _layout = identity(_preset, _legacy)
+        TARGET_DEFAULTS[_target] = {"name": f"{_chip}/{_preset}", "board_id": _board,
+                                    "flash_layout_id": _layout, "write_align": _alignment}
+        if _chip in ("esp32s3", "rp2350"):
+            TARGET_DEFAULTS[_target]["begin_timeout"] = 60.0 if _chip == "esp32s3" else 12.0
 
 BOOT_STATUS_NAMES = {
     0: "IDLE",
@@ -521,6 +477,7 @@ def wait_for_usb_port(
     serial_number: str | None,
     timeout: float,
     label: str,
+    expected_target: int | None = None,
 ) -> object:
     require_pyserial()
     deadline = time.monotonic() + timeout
@@ -529,7 +486,9 @@ def wait_for_usb_port(
     while time.monotonic() < deadline:
         ports = list(list_ports.comports())
         matches = [port_info for port_info in ports if port_matches(port_info, vid, pid, serial_number)]
-        if matches:
+        if expected_target is not None:
+            matches = [port for port in matches if probe_chip(port.device, expected_target)]
+        if len(matches) == 1:
             port_info = matches[0]
             print(f"{label} port: {describe_port(port_info)}")
             return port_info
@@ -540,12 +499,26 @@ def wait_for_usb_port(
     raise RuntimeError(f"timed out waiting for {label} USB port, last seen: {last_seen}")
 
 
+def probe_chip(device: str, expected: int) -> bool:
+    try:
+        with open_serial_port(device, 115200, 0.4, 1, 0.1) as port:
+            return same_chip(expected, connected_chip(port))
+    except (RuntimeError, OSError, ValueError):
+        return False
+
+
+def connected_chip(port: serial.Serial) -> int:
+    _, payload = send_frame_and_read(port, BOOT_OP_GET_DEVICE_INFO, 0x7FFE, b"", 1, 0.1)
+    return parse_device_info_fields(payload)[1]
+
+
 def wait_after_reboot(
     vid: int | None,
-    bootloader_pid: int | None,
+    bootloader_pid: int | tuple[int, ...] | None,
     app_pid: int | tuple[int, ...] | None,
     serial_number: str | None,
     timeout: float,
+    expected_target: int | None = None,
 ) -> None:
     """Reports where a reboot ended up: the application, or the bootloader if it stays there.
 
@@ -553,23 +526,22 @@ def wait_after_reboot(
     its auto-boot window, so seeing it means nothing until the timeout has passed.
     """
     deadline = time.monotonic() + timeout
-    bootloader_port = None
-
     while True:
-        bootloader_port = None
-        for port_info in list_ports.comports():
-            if port_matches(port_info, vid, app_pid, serial_number):
-                print(f"application port: {describe_port(port_info)}")
-                return
-            if port_matches(port_info, vid, bootloader_pid, serial_number):
-                bootloader_port = port_info
+        ports = list(list_ports.comports())
+        apps = [port for port in ports if port_matches(port, vid, app_pid, serial_number)]
+        if len(apps) == 1:
+            print(f"application port: {describe_port(apps[0])}")
+            return
         if time.monotonic() >= deadline:
             break
         time.sleep(0.1)
 
-    if bootloader_port is None:
-        raise RuntimeError(f"no USB port came back within {timeout:g} s of the reboot")
-    print(f"bootloader port: {describe_port(bootloader_port)} (stayed in the bootloader)")
+    bootloaders = [port for port in ports if port_matches(port, vid, bootloader_pid, serial_number)]
+    if expected_target is not None:
+        bootloaders = [port for port in bootloaders if probe_chip(port.device, expected_target)]
+    if len(bootloaders) != 1:
+        raise RuntimeError(f"no unique USB port came back within {timeout:g} s of the reboot")
+    print(f"bootloader port: {describe_port(bootloaders[0])} (stayed in the bootloader)")
 
 
 def resolve_wait_serial(port_name: str, explicit_serial: str | None) -> str | None:
@@ -1175,20 +1147,29 @@ def target_default_flash_layout_id(target_id: int) -> int | None:
     return int(value) if value is not None else None
 
 
-def target_default_bootloader_pid(target_id: int) -> int | None:
-    value = TARGET_DEFAULTS.get(target_id, {}).get("bootloader_pid")
-    return int(value) if value is not None else None
+def matching_bootloader_pids(target_id: int | None) -> tuple[int, ...]:
+    chip = TARGET_CHIPS.get(target_id)
+    if chip == "ch32v203":
+        return USB_PID, LEGACY_PIDS[chip], LEGACY_PIDS["stm32f072"]  # F8 Monica shared the F072 PID.
+    return BOOTLOADER_PIDS if chip is None else (USB_PID, LEGACY_PIDS[chip])
 
 
-def resolve_wait_bootloader_pid(port_name: str, vid: int | None, fallback: int) -> int:
-    """Without --target-id or --bootloader-pid, waits for the PID of the open port
-    when that is a known bootloader, not for G431's, so a reboot is found again."""
-    known = {int(entry["bootloader_pid"]) for entry in TARGET_DEFAULTS.values() if "bootloader_pid" in entry}
-    port_info = find_port_info(port_name)
-    port_pid = getattr(port_info, "pid", None)
-    if port_pid in known and (vid is None or getattr(port_info, "vid", None) == vid):
-        return int(port_pid)
-    return fallback
+def same_chip(expected: int, actual: int) -> bool:
+    return expected == actual or (expected in TARGET_CHIPS and TARGET_CHIPS[expected] == TARGET_CHIPS.get(actual))
+
+
+def flash_board_id(target: int, installed: int, requested: int | None, capabilities: int) -> int:
+    if requested in (None, installed):
+        return installed
+    if requested == wildcard(target):
+        return requested if capabilities & BOOT_CAP_BOARD_RECORD and requested >> 16 == target else installed
+    raise RuntimeError(f"device board mismatch: expected=0x{requested:08X}, device=0x{installed:08X}")
+
+
+def check_wildcard_role(image: bytes, target: int, board: int) -> None:
+    if wildcard_sequence(board) and (board != wildcard(target) or board >> 16 != target or not app_role(image, target)):
+        raise RuntimeError("scoped board wildcard requires an updater or test image for this numeric target")
+
 
 
 def load_image_bytes(path: pathlib.Path, pad_byte: int, write_align: int) -> tuple[bytes, int]:
@@ -1234,6 +1215,7 @@ def flash_image(
     expected_board_id: int | None,
     expected_flash_layout_id: int | None,
     pre_encrypted: bool = False,
+    expected_target: int | None = None,
 ) -> int:
     sequence = 1
 
@@ -1285,15 +1267,20 @@ def flash_image(
         _erase_size,
         info_write_size,
         info_max_chunk_size,
-        _capabilities,
+        capabilities,
     ) = parse_device_info_fields(device_info_payload)
     sequence += 1
+
+    if capabilities & BOOT_CAP_UNPROVISIONED:
+        raise RuntimeError("bootloader is unprovisioned; install a board-stamped bootloader image")
 
     if device_protocol_version != protocol_version:
         raise RuntimeError(
             f"device info protocol mismatch: hello=0x{protocol_version:08X}, "
             f"device-info=0x{device_protocol_version:08X}"
         )
+    if expected_target is not None and not same_chip(expected_target, info_target_id):
+        raise RuntimeError(f"requested chip {expected_target:#x}, device reports {info_target_id:#x}")
     if info_target_id != target_id:
         raise RuntimeError(
             f"device info target mismatch: hello=0x{target_id:08X}, "
@@ -1309,17 +1296,13 @@ def flash_image(
             f"device info max chunk mismatch: hello={max_chunk_size}, "
             f"device-info={info_max_chunk_size}"
         )
-    if expected_board_id is not None and expected_board_id != board_id:
-        raise RuntimeError(
-            f"device board mismatch: expected=0x{expected_board_id:08X}, "
-            f"device=0x{board_id:08X}"
-        )
     if expected_flash_layout_id is not None and expected_flash_layout_id != flash_layout_id:
         raise RuntimeError(
             f"device flash layout mismatch: expected=0x{expected_flash_layout_id:08X}, "
             f"device=0x{flash_layout_id:08X}"
         )
 
+    image_board_id = flash_board_id(target_id, board_id, expected_board_id, capabilities)
     if write_align == 0:
         write_align = info_write_size or target_default_write_align(target_id)
     if begin_timeout <= 0:
@@ -1366,11 +1349,13 @@ def flash_image(
                 f"manifest target mismatch: manifest=0x{manifest_info['target_id']:08X}, "
                 f"device=0x{target_id:08X}"
             )
-        if manifest_info["board_id"] != board_id:
+        manifest_board = manifest_info["board_id"]
+        if manifest_board != board_id and flash_board_id(target_id, board_id, manifest_board, capabilities) != manifest_board:
             raise RuntimeError(
                 f"manifest board mismatch: manifest=0x{manifest_info['board_id']:08X}, "
                 f"device=0x{board_id:08X}"
             )
+        image_board_id = manifest_board
         if manifest_info["flash_layout_id"] != flash_layout_id:
             raise RuntimeError(
                 f"manifest flash layout mismatch: manifest=0x{manifest_info['flash_layout_id']:08X}, "
@@ -1401,9 +1386,10 @@ def flash_image(
         flags = manifest_flags
         manifest_nonce = manifest_payload[BOOT_MANIFEST_NONCE_OFFSET:BOOT_MANIFEST_NONCE_OFFSET + 16]
     elif manifest_key is not None:
+        check_wildcard_role(image, target_id, image_board_id)
         manifest_payload = build_signed_manifest(
             target_id,
-            board_id,
+            image_board_id,
             flash_layout_id,
             image,
             image_crc,
@@ -1440,10 +1426,12 @@ def flash_image(
         begin_security_version = security_version
         begin_min_source_version = min_source_version
 
+    if not pre_encrypted:
+        check_wildcard_role(image, target_id, image_board_id)
     begin_payload = struct.pack(
         "<9I",
         target_id,
-        board_id,
+        image_board_id,
         flash_layout_id,
         len(image),
         image_crc,
@@ -1713,8 +1701,9 @@ def main() -> int:
     parser.add_argument("--version", type=lambda value: int(value, 0), default=1, help="firmware version for BEGIN")
     parser.add_argument("--security-version", type=lambda value: int(value, 0), default=0, help="security version (SVN) driving anti-rollback; manifest v3")
     parser.add_argument("--min-source-version", type=lambda value: int(value, 0), default=0, help="minimum installed FEATURE version required before this image may apply (staged upgrade path); manifest v3")
-    parser.add_argument("--target-id", type=lambda value: int(value, 0), help="target ID for offline manifest dry-run generation")
-    parser.add_argument("--board-id", type=lambda value: int(value, 0), help="expected or offline board ID")
+    parser.add_argument("--target-id", type=lambda value: int(value, 0), help="target chip ID for USB discovery or offline manifest generation")
+    parser.add_argument("--board-id", type=lambda value: int(value, 0),
+                        help="expected or offline board ID ((chip << 16) | 0xffff is scoped to updater/test images)")
     parser.add_argument("--flash-layout-id", type=lambda value: int(value, 0), help="expected or offline flash layout ID")
     parser.add_argument("--flags", type=lambda value: int(value, 0), default=0, help="security flags for BEGIN")
     parser.add_argument("--manifest", type=pathlib.Path, help="prebuilt signed manifest to send before DATA")
@@ -1765,8 +1754,7 @@ def main() -> int:
     parser.add_argument(
         "--bootloader-pid",
         type=parse_int_auto,
-        help="bootloader USB PID used for wait matching; defaults from --target-id, else from the "
-        "port when it is a known bootloader, else G431",
+        help="bootloader USB PID override; by default matches the shared PID and applicable legacy PIDs",
     )
     parser.add_argument(
         "--app-pid",
@@ -1793,9 +1781,8 @@ def main() -> int:
     if uart and args.app_jump:
         parser.error("--app-jump is the Mai application's USB command; over a UART reset the board or use --wait-hello")
 
-    bootloader_pid_guessed = args.bootloader_pid is None and args.target_id is None
     if args.bootloader_pid is None:
-        args.bootloader_pid = target_default_bootloader_pid(args.target_id or 0) or DEFAULT_G431_BOOTLOADER_PID
+        args.bootloader_pid = matching_bootloader_pids(args.target_id)
 
     commands = []
     if args.command == "hello":
@@ -1855,6 +1842,10 @@ def main() -> int:
                     flash_layout_id = target_default_flash_layout_id(args.target_id)
                 if flash_layout_id is None:
                     parser.error("--flash-layout-id is required for unknown --target-id")
+                try:
+                    check_wildcard_role(image, args.target_id, board_id)
+                except RuntimeError as exc:
+                    parser.error(str(exc))
                 manifest = build_signed_manifest(
                     args.target_id,
                     board_id,
@@ -1906,8 +1897,6 @@ def main() -> int:
     # A UART stays the same port across resets: nothing re-enumerates, so
     # there is nothing to wait for.
     device_serial = None if uart else resolve_wait_serial(args.port, args.usb_serial)
-    if bootloader_pid_guessed and not uart and not args.dry_run:
-        args.bootloader_pid = resolve_wait_bootloader_pid(args.port, args.usb_vid, args.bootloader_pid)
 
     if args.command == "flash" and args.app_jump:
         with open_serial_port(
@@ -1926,6 +1915,7 @@ def main() -> int:
                 device_serial,
                 args.wait_timeout,
                 "bootloader",
+                args.target_id,
             )
             args.port = bootloader_port.device
         else:
@@ -1958,6 +1948,7 @@ def main() -> int:
                     device_serial,
                     args.wait_timeout,
                     "bootloader",
+                    args.target_id,
                 )
             return 0
 
@@ -1992,6 +1983,7 @@ def main() -> int:
                     args.board_id,
                     args.flash_layout_id,
                     pre_encrypted=args.pre_encrypted,
+                    expected_target=args.target_id,
                 )
                 if result == 0 and args.run and args.wait_app and uart:
                     print("--wait-app: no USB port to wait for over a UART", file=sys.stderr)
@@ -2011,6 +2003,13 @@ def main() -> int:
                 return 1
 
         for index, (opcode, sequence, payload) in enumerate(commands):
+            wait_reboot = opcode == BOOT_OP_REBOOT and args.wait_bootloader and not uart
+            expected_target = args.target_id
+            if wait_reboot and expected_target is None:
+                try:
+                    expected_target = connected_chip(port)
+                except (RuntimeError, OSError, ValueError):
+                    pass
             result = send_command(
                 port,
                 opcode,
@@ -2023,7 +2022,7 @@ def main() -> int:
             if result != 0:
                 return result
 
-            if opcode == BOOT_OP_REBOOT and args.wait_bootloader and not uart:
+            if wait_reboot:
                 port.close()
                 time.sleep(args.reconnect_delay)
                 wait_after_reboot(
@@ -2032,6 +2031,7 @@ def main() -> int:
                     args.app_pid,
                     device_serial,
                     args.wait_timeout,
+                    expected_target,
                 )
                 return 0
 

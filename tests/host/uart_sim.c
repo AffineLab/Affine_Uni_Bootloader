@@ -16,6 +16,7 @@
 #include "sim_os.h"
 
 #include "bootloader.h"
+#include "boot_target_ids.h"
 #include "boot_platform.h"
 
 #define FLASH_BASE 0x08000000UL
@@ -34,10 +35,10 @@ static const boot_target_config_t g_cfg = {
     .erase_size = 0x2000UL,
     .write_size = 8UL,
     .max_chunk_size = 256UL,
-    .target_id = 0x47343331UL,
-    .board_id = 0x4D414931UL,
+    .target_id = BOOT_TARGET_ID_STM32G431,
+    .board_id = BOOT_BOARD_ID_MAI_G431,
     .board_revision = 1UL,
-    .flash_layout_id = 0x47343341UL,
+    .flash_layout_id = BOOT_LAYOUT_ID_G431_A,
 };
 
 static uint8_t *g_flash;

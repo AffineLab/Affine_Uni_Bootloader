@@ -7,10 +7,10 @@
  * the rest of the bootloader is complete. If it is not, it starts the MCU's own
  * USB DFU loader in system memory instead of running into half-written code.
  *
- * That makes replacing the bootloader (targets/stm32g431_blupdater) restartable:
- * write the first page first, then the rest. Power lost at any point after the
- * first page leaves a board that comes up in the ROM loader and can be written
- * again. Only the erase and write of the first page itself is unprotected.
+ * Program and verify the guard page before rewriting the body. Once the
+ * guard is intact, an incomplete body enters system DFU. A cut while
+ * erasing or programming the guard page itself can require BOOT0 and
+ * the ROM loader.
  *
  * Nothing here may use code or data outside the first page, or any RAM other
  * than the stack: .data and .bss are not set up yet. (The NMI handler's error

@@ -16,7 +16,7 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
-      - name: Build ESP32-S3 agent and test app
+      - name: Build ESP32-S3 factory, updater and test app
         shell: bash
         run: bash tools/ci_esp32s3.sh
       - name: Upload ESP32-S3 agent artifacts
@@ -25,11 +25,12 @@ jobs:
           name: esp32s3-agent
           if-no-files-found: error
           path: |
-            targets/esp32s3/agent/build/bootloader/bootloader.bin
-            targets/esp32s3/agent/build/partition_table/partition-table.bin
-            targets/esp32s3/agent/build/ota_data_initial.bin
-            targets/esp32s3/agent/build/affine_esp32s3_agent.bin
-            targets/esp32s3/agent/build/flasher_args.json
+            build-ci/esp32s3/agent/bootloader/bootloader.bin
+            build-ci/esp32s3/agent/partition_table/partition-table.bin
+            build-ci/esp32s3/agent/ota_data_initial.bin
+            build-ci/esp32s3/agent/affine_esp32s3_agent.bin
+            build-ci/esp32s3/agent/flasher_args.json
+            build-ci/esp32s3/blupdater/affine_esp32s3_bl_updater.bin
       - name: Upload ESP32-S3 test app and debug artifacts
         uses: actions/upload-artifact@v6
         with:
@@ -37,11 +38,14 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           path: |
-            targets/esp32s3/agent/build/affine_esp32s3_agent.elf
-            targets/esp32s3/agent/build/affine_esp32s3_agent.map
-            targets/esp32s3/test_app/build/affine_esp32s3_test_app.bin
-            targets/esp32s3/test_app/build/affine_esp32s3_test_app.elf
-            targets/esp32s3/test_app/build/affine_esp32s3_test_app.map
+            build-ci/esp32s3/agent/affine_esp32s3_agent.elf
+            build-ci/esp32s3/agent/affine_esp32s3_agent.map
+            build-ci/esp32s3/agent-logcdc/affine_esp32s3_agent.bin
+            build-ci/esp32s3/blupdater/affine_esp32s3_bl_updater.elf
+            build-ci/esp32s3/blupdater/affine_esp32s3_bl_updater.map
+            build-ci/esp32s3/test_app/affine_esp32s3_test_app.bin
+            build-ci/esp32s3/test_app/affine_esp32s3_test_app.elf
+            build-ci/esp32s3/test_app/affine_esp32s3_test_app.map
             build-ci/esp32s3-manifest-smoke/*.manifest
 
   build:
@@ -103,55 +107,25 @@ jobs:
           picotool_DIR: ${{ github.workspace }}/build-ci/picotool/install/picotool
         run: bash tools/ci.sh
 
-      - name: Upload bootloader binaries
+      - name: Upload per-chip binaries
         uses: actions/upload-artifact@v6
         with:
           name: bootloader-binaries
           if-no-files-found: error
           retention-days: 14
           path: |
-            build-ci/stm32g431/bootloader_stm32g431.bin
-            build-ci/stm32f072/bootloader_stm32f072.bin
-            build-ci/stm32h503/bootloader_stm32h503.bin
-            build-ci/ch32v203-usbd/bootloader_ch32v203.bin
-            build-ci/ch32v203-usbfs/bootloader_ch32v203.bin
-            build-ci/at32f405-otgfs1/bootloader_at32f405.bin
-            build-ci/at32f405-otghs/bootloader_at32f405.bin
-            build-ci/rp2350-pico2/bootloader_rp2350.bin
-            build-ci/rp2350-pico2/bootloader_rp2350.uf2
-            build-ci/rp2350-rp2354/bootloader_rp2350.bin
-            build-ci/rp2350-rp2354/bootloader_rp2350.uf2
-            build-ci/rp2350-pico2/test_app/rp2350_test_app.bin
-            build-ci/rp2350-pico2/test_app/rp2350_test_app.uf2
+            build-ci/per-chip/artifacts/*
             THIRD_PARTY_NOTICES.md
             LICENSE
 
-      - name: Upload debug artifacts
+      - name: Upload per-chip debug artifacts
         uses: actions/upload-artifact@v6
         with:
           name: bootloader-debug-artifacts
           if-no-files-found: error
           retention-days: 14
           path: |
-            build-ci/stm32g431/bootloader_stm32g431.elf
-            build-ci/stm32g431/bootloader_stm32g431.map
-            build-ci/stm32f072/bootloader_stm32f072.elf
-            build-ci/stm32f072/bootloader_stm32f072.map
-            build-ci/stm32h503/bootloader_stm32h503.elf
-            build-ci/stm32h503/bootloader_stm32h503.map
-            build-ci/ch32v203-usbd/bootloader_ch32v203.elf
-            build-ci/ch32v203-usbd/bootloader_ch32v203.map
-            build-ci/ch32v203-usbfs/bootloader_ch32v203.elf
-            build-ci/ch32v203-usbfs/bootloader_ch32v203.map
-            build-ci/at32f405-otgfs1/bootloader_at32f405.elf
-            build-ci/at32f405-otgfs1/bootloader_at32f405.map
-            build-ci/at32f405-otghs/bootloader_at32f405.elf
-            build-ci/at32f405-otghs/bootloader_at32f405.map
-            build-ci/rp2350-pico2/bootloader_rp2350.elf
-            build-ci/rp2350-pico2/bootloader_rp2350.elf.map
-            build-ci/rp2350-rp2354/bootloader_rp2350.elf
-            build-ci/rp2350-rp2354/bootloader_rp2350.elf.map
-            build-ci/rp2350-pico2/test_app/rp2350_test_app.elf
-            build-ci/rp2350-pico2/test_app/rp2350_test_app.elf.map
+            build-ci/per-chip/**/*.elf
+            build-ci/per-chip/**/*.map
             THIRD_PARTY_NOTICES.md
             LICENSE

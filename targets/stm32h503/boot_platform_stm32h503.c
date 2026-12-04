@@ -6,7 +6,7 @@
 #include "stm32h5xx_hal.h"
 #include "stm32h5xx_hal_flash.h"
 #include "stm32h5xx_hal_flash_ex.h"
-#include "usbd_cdc_acm_if.h"
+#include "targets/common/stm32_usb_pma.h"
 
 #include "targets/common/boot_jump.h"
 #include "targets/common/boot_target_common.h"
@@ -27,7 +27,7 @@ static uint32_t h503_flash_bank(uint32_t address)
 static uint32_t h503_flash_sector_in_bank(uint32_t address)
 {
     const uint32_t offset = address - g_target_config.flash_base;
-    return (offset % H503_FLASH_BANK_SIZE) / g_target_config.erase_size;
+    return (offset % H503_FLASH_BANK_SIZE) / AFFINE_BOOT_FIXED_ERASE_SIZE;
 }
 
 static uint32_t h503_flash_bank_end(uint32_t address)
@@ -84,7 +84,7 @@ void boot_platform_transport_send(const uint8_t *data, size_t length)
 
 void boot_platform_transport_poll(void)
 {
-    boot_target_usb_transport_poll(&g_usb_transport, CDC_IsBusy, CDC_Transmit, USBD_OK, HAL_GetTick());
+    boot_target_usb_transport_poll(&g_usb_transport, CDC_IsBusy, CDC_Transmit, 0U, HAL_GetTick());
 }
 
 bool boot_platform_transport_get_diag(boot_diag_response_t *out_diag)
@@ -218,6 +218,8 @@ void boot_platform_jump_to_app(uint32_t app_base)
     uint32_t app_stack = *(volatile uint32_t *)app_base;
     uint32_t app_reset = *(volatile uint32_t *)(app_base + 4U);
 
+    boot_stm32_usb_disconnect();
+
     __disable_irq();
 
     HAL_DeInit();
@@ -242,5 +244,6 @@ void boot_platform_jump_to_app(uint32_t app_base)
 
 void boot_platform_reboot(void)
 {
+    boot_stm32_usb_disconnect();
     NVIC_SystemReset();
 }

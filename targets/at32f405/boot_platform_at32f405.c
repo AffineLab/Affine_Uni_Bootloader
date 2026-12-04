@@ -58,7 +58,7 @@ boot_error_t boot_platform_flash_erase(uint32_t address, uint32_t length)
         return BOOT_ERR_RANGE;
     }
     const uint32_t end = address + length;
-    address -= (address - g_target_config.flash_base) % g_target_config.erase_size;
+    address &= ~(AFFINE_BOOT_FIXED_ERASE_SIZE - 1U);
     while (address < end)
     {
         boot_platform_watchdog_kick();
@@ -66,7 +66,7 @@ boot_error_t boot_platform_flash_erase(uint32_t address, uint32_t length)
         {
             return BOOT_ERR_FLASH;
         }
-        address += g_target_config.erase_size;
+        address += AFFINE_BOOT_FIXED_ERASE_SIZE;
     }
     return BOOT_ERR_NONE;
 }

@@ -24,20 +24,12 @@ void MX_USB_PCD_Init(void)
 
 void HAL_PCD_MspInit(PCD_HandleTypeDef *pcdHandle)
 {
-    RCC_PeriphCLKInitTypeDef periph_clk = {0};
-
     if (pcdHandle->Instance != USB_DRD_FS)
     {
         return;
     }
 
-    periph_clk.PeriphClockSelection = RCC_PERIPHCLK_USB;
-    periph_clk.UsbClockSelection = RCC_USBCLKSOURCE_HSI48;
-    if (HAL_RCCEx_PeriphCLKConfig(&periph_clk) != HAL_OK)
-    {
-        Error_Handler();
-    }
-
+    MODIFY_REG(RCC->CCIPR4, RCC_CCIPR4_USBSEL, RCC_USBCLKSOURCE_HSI48);
     __HAL_RCC_USB_CLK_ENABLE();
     HAL_NVIC_SetPriority(USB_DRD_FS_IRQn, 0U, 0U);
     HAL_NVIC_EnableIRQ(USB_DRD_FS_IRQn);

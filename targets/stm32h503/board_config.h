@@ -4,6 +4,10 @@
 #include "boot_image.h"
 #include "boot_target_ids.h"
 
+#if defined(AFFINE_PER_CHIP_BOARD) && !defined(AFFINE_BOARD_TEMPLATE)
+#include "boot_board_record.h"
+#define g_target_config g_board_target
+#else
 static const boot_target_config_t g_target_config = {
     .flash_base = 0x08000000UL,
     .flash_size = 128UL * 1024UL,
@@ -35,5 +39,7 @@ static const boot_target_config_t g_target_config = {
         BOOT_LAYOUT_ID_H503_A
 #endif
 };
+
+#endif
 
 #endif
