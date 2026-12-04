@@ -1,476 +1,345 @@
-#include "usbd_core.h"
-#include "usbd_composite.h"
-#include "usbd_cdc_acm.h"
-#include "usb.h"
+#include "stm32_usb_pma.h"
 
 #include <stddef.h>
+#include <string.h>
 
-#define USB_PMA_EP0_SIZE            0x40U
-#define USB_PMA_START               0x40U
+/* Match the full-speed, single CDC-ACM AL94 configuration. */
+static const uint8_t configuration[] = {
+    9, 2, 75, 0, 2, 1, 0, 0xc0, 0x32,
+    8, 11, 0, 2, 2, 2, 1, 0,
+    9, 4, 0, 0, 1, 2, 2, 1, 0,
+    5, 0x24, 0, 0x10, 1,
+    5, 0x24, 1, 0, 1,
+    4, 0x24, 2, 2,
+    5, 0x24, 6, 0, 1,
+    7, 5, STM32_USB_NOTIFICATION, 3, 8, 0, 16,
+    9, 4, 1, 0, 2, 0x0a, 0, 0, 0,
+    7, 5, STM32_USB_DATA_OUT, 2, 64, 0, 0,
+    7, 5, STM32_USB_DATA_IN, 2, 64, 0, 0
+};
+_Static_assert(sizeof(configuration) == 75U, "CDC descriptor length");
 
-static USBD_StatusTypeDef usb_status_from_hal(HAL_StatusTypeDef status)
+static uint8_t device[] = {
+    18, 1, 0, 2, 0xef, 2, 1, 64, 0xf1, 0xaf, 0, 0, 0, 1, 1, 2, 3, 1
+};
+static const char *const strings[] = {
+    "AffineLab", "Affine Uni Bootloader", NULL, "Bootloader CDC", "CDC Interface"
+};
+static const uint8_t default_line[] = { 0x00, 0xc2, 0x01, 0x00, 0, 0, 8 };
+
+static _Alignas(4) uint8_t control[64], bulk_rx[64];
+static uint8_t line_coding[7];
+static uint32_t serial_hi, serial_lo;
+static const uint8_t *control_data;
+static uint16_t control_remaining;
+static uint16_t tx_length;
+static bool control_zlp, line_pending, tx_zlp;
+static volatile bool configured, tx_busy;
+
+static uint16_t word(const uint8_t *bytes)
 {
-    switch (status)
+    return (uint16_t)(bytes[0] | ((uint16_t)bytes[1] << 8));
+}
+
+static void stall(void)
+{
+    stm32_pma_halt(0x80U, true);
+    stm32_pma_halt(0, true);
+}
+
+static void send_control(void)
+{
+    uint16_t count = control_remaining;
+    if (count > STM32_USB_PACKET)
     {
-    case HAL_OK:
-        return USBD_OK;
-    case HAL_BUSY:
-        return USBD_BUSY;
-    case HAL_ERROR:
-    case HAL_TIMEOUT:
-    default:
-        return USBD_FAIL;
+        count = STM32_USB_PACKET;
+    }
+    (void)stm32_pma_send(0x80U, control_data, count);
+    if (count != 0U)
+    {
+        control_data += count;
+        control_remaining -= count;
     }
 }
 
-static USBD_HandleTypeDef *usb_device_from_pcd(PCD_HandleTypeDef *hpcd)
+static void reply(const uint8_t *bytes, uint16_t size, uint16_t requested)
 {
-    return (hpcd != NULL) ? (USBD_HandleTypeDef *)hpcd->pData : NULL;
+    control_data = bytes;
+    control_remaining = size < requested ? size : requested;
+    control_zlp = size != 0U && size < requested && (size & (STM32_USB_PACKET - 1U)) == 0U;
+    send_control();
 }
 
-static PCD_HandleTypeDef *pcd_from_usb_device(USBD_HandleTypeDef *pdev)
+static uint8_t hex_digit(uint32_t value)
 {
-    return (pdev != NULL) ? (PCD_HandleTypeDef *)pdev->pData : NULL;
+    value &= 15U;
+    return (uint8_t)(value < 10U ? '0' + value : 'A' + value - 10U);
 }
 
-static USBD_StatusTypeDef configure_pma_endpoint(uint16_t ep_addr, uint16_t pma_addr)
+static uint16_t string_descriptor(uint8_t index)
 {
-    return usb_status_from_hal(HAL_PCDEx_PMAConfig(&hpcd_USB_FS, ep_addr, PCD_SNG_BUF, pma_addr));
-}
-
-static USBD_StatusTypeDef configure_pma(void)
-{
-    uint16_t pma_addr = USB_PMA_START;
-
-    if (configure_pma_endpoint(0x00U, pma_addr) != USBD_OK)
+    if (index == 0U)
     {
-        return USBD_FAIL;
+        control[2] = 9;
+        control[3] = 4;
+        control[0] = 4;
     }
-    pma_addr += USB_PMA_EP0_SIZE;
-
-    if (configure_pma_endpoint(0x80U, pma_addr) != USBD_OK)
+    else if (index == 3U)
     {
-        return USBD_FAIL;
-    }
-    pma_addr += USB_PMA_EP0_SIZE;
-
-#if (USBD_USE_CDC_ACM == 1)
-    for (uint8_t index = 0U; index < USBD_CDC_ACM_COUNT; ++index)
-    {
-        if (configure_pma_endpoint(CDC_IN_EP[index], pma_addr) != USBD_OK)
+        for (uint32_t i = 0; i < 12U; ++i)
         {
-            return USBD_FAIL;
+            uint32_t value = i < 8U ? serial_hi : serial_lo;
+            control[2 + i * 2U] = serial_hi == 0U ? 0U : hex_digit(value >> (28U - (i & 7U) * 4U));
+            control[3 + i * 2U] = 0;
         }
-        pma_addr += CDC_DATA_FS_MAX_PACKET_SIZE;
-
-        if (configure_pma_endpoint(CDC_OUT_EP[index], pma_addr) != USBD_OK)
+        control[0] = 26;
+    }
+    else
+    {
+        if (index > sizeof(strings) / sizeof(strings[0]))
         {
-            return USBD_FAIL;
+            return 0;
         }
-        pma_addr += CDC_DATA_FS_MAX_PACKET_SIZE;
-
-        if (configure_pma_endpoint(CDC_CMD_EP[index], pma_addr) != USBD_OK)
+        const char *source = strings[index - 1U];
+        uint16_t size = 2;
+        while (*source != 0)
         {
-            return USBD_FAIL;
+            control[size++] = (uint8_t)*source++;
+            control[size++] = 0;
         }
-        pma_addr += CDC_CMD_PACKET_SIZE;
+        control[0] = (uint8_t)size;
     }
-#endif
-
-    return USBD_OK;
+    control[1] = 3;
+    return control[0];
 }
 
-#if (USE_HAL_PCD_REGISTER_CALLBACKS == 1U)
-static void PCD_SetupStageCallback(PCD_HandleTypeDef *hpcd)
-#else
-void HAL_PCD_SetupStageCallback(PCD_HandleTypeDef *hpcd)
-#endif
+static bool active_endpoint(uint16_t index)
 {
-    USBD_HandleTypeDef *pdev = usb_device_from_pcd(hpcd);
+    return configured && (index == STM32_USB_DATA_OUT || index == STM32_USB_DATA_IN ||
+                          index == STM32_USB_NOTIFICATION);
+}
 
-    if (pdev != NULL)
+static bool standard(uint8_t type, uint8_t request, uint16_t value, uint16_t index, uint16_t size)
+{
+    if (type == 0x80U && request == 6U)
     {
-        (void)USBD_LL_SetupStage(pdev, (uint8_t *)hpcd->Setup);
+        if (value == 0x100U)
+        {
+            reply(device, sizeof(device), size);
+            return true;
+        }
+        if (value == 0x200U)
+        {
+            reply(configuration, sizeof(configuration), size);
+            return true;
+        }
+        if ((value >> 8) == 3U)
+        {
+            uint16_t count = string_descriptor((uint8_t)value);
+            if (count != 0U)
+            {
+                reply(control, count, size);
+                return true;
+            }
+        }
+        return false;
     }
-}
-
-#if (USE_HAL_PCD_REGISTER_CALLBACKS == 1U)
-static void PCD_DataOutStageCallback(PCD_HandleTypeDef *hpcd, uint8_t epnum)
-#else
-void HAL_PCD_DataOutStageCallback(PCD_HandleTypeDef *hpcd, uint8_t epnum)
-#endif
-{
-    USBD_HandleTypeDef *pdev = usb_device_from_pcd(hpcd);
-
-    if (pdev != NULL)
+    if (type == 0U && index == 0U && size == 0U)
     {
-        (void)USBD_LL_DataOutStage(pdev, epnum, hpcd->OUT_ep[epnum].xfer_buff);
+        if (request == 5U && value < 128U && !configured)
+        {
+            stm32_pma_address((uint8_t)value);
+            reply(NULL, 0, 0);
+            return true;
+        }
+        if (request == 9U && value <= 1U)
+        {
+            if ((value != 0U) != configured)
+            {
+                stm32_pma_configure(value != 0U);
+                configured = value != 0U;
+                tx_busy = false;
+                if (configured)
+                {
+                    memcpy(line_coding, default_line, sizeof(line_coding));
+                    stm32_pma_receive(STM32_USB_DATA_OUT, bulk_rx, sizeof(bulk_rx));
+                }
+            }
+            reply(NULL, 0, 0);
+            return true;
+        }
     }
-}
-
-#if (USE_HAL_PCD_REGISTER_CALLBACKS == 1U)
-static void PCD_DataInStageCallback(PCD_HandleTypeDef *hpcd, uint8_t epnum)
-#else
-void HAL_PCD_DataInStageCallback(PCD_HandleTypeDef *hpcd, uint8_t epnum)
-#endif
-{
-    USBD_HandleTypeDef *pdev = usb_device_from_pcd(hpcd);
-
-    if (pdev != NULL)
+    if (request == 0U && value == 0U && size == 2U)
     {
-        (void)USBD_LL_DataInStage(pdev, epnum, hpcd->IN_ep[epnum].xfer_buff);
+        control[0] = 0;
+        control[1] = 0;
+        if (type == 0x80U && index == 0U)
+        {
+            control[0] = 1U; /* self-powered */
+        }
+        else if (type == 0x82U && active_endpoint(index))
+        {
+            control[0] = stm32_pma_halted((uint8_t)index);
+        }
+        else if (!(type == 0x81U && configured && index < 2U) &&
+                 !(type == 0x82U && (index == 0U || index == 0x80U)))
+        {
+            return false;
+        }
+        reply(control, 2, size);
+        return true;
     }
-}
-
-#if (USE_HAL_PCD_REGISTER_CALLBACKS == 1U)
-static void PCD_SOFCallback(PCD_HandleTypeDef *hpcd)
-#else
-void HAL_PCD_SOFCallback(PCD_HandleTypeDef *hpcd)
-#endif
-{
-    USBD_HandleTypeDef *pdev = usb_device_from_pcd(hpcd);
-
-    if (pdev != NULL)
+    if (type == 0x80U && request == 8U && index == 0U && value == 0U && size == 1U)
     {
-        (void)USBD_LL_SOF(pdev);
+        control[0] = configured;
+        reply(control, 1, size);
+        return true;
     }
+    if (configured && value == 0U && size <= 1U && index < 2U)
+    {
+        if (type == 0x81U && request == 10U && size == 1U)
+        {
+            control[0] = 0;
+            reply(control, 1, size);
+            return true;
+        }
+        if (type == 0x01U && request == 11U && size == 0U)
+        {
+            reply(NULL, 0, 0);
+            return true;
+        }
+    }
+    if (type == 0x02U && active_endpoint(index) && value == 0U &&
+        size == 0U && (request == 1U || request == 3U))
+    {
+        stm32_pma_halt((uint8_t)index, request == 3U);
+        if (request == 1U && index == STM32_USB_DATA_OUT)
+        {
+            stm32_pma_receive(STM32_USB_DATA_OUT, bulk_rx, sizeof(bulk_rx));
+        }
+        reply(NULL, 0, 0);
+        return true;
+    }
+    return false;
 }
 
-#if (USE_HAL_PCD_REGISTER_CALLBACKS == 1U)
-static void PCD_ResetCallback(PCD_HandleTypeDef *hpcd)
-#else
-void HAL_PCD_ResetCallback(PCD_HandleTypeDef *hpcd)
-#endif
+void stm32_usb_reset(uint16_t pid, uint32_t serial_high, uint32_t serial_low)
 {
-    USBD_HandleTypeDef *pdev = usb_device_from_pcd(hpcd);
+    device[10] = (uint8_t)pid;
+    device[11] = (uint8_t)(pid >> 8);
+    serial_hi = serial_high;
+    serial_lo = serial_low;
+    configured = tx_busy = false;
+    control_remaining = 0;
+    control_zlp = line_pending = false;
+    memcpy(line_coding, default_line, sizeof(line_coding));
+}
 
-    if (pdev == NULL)
+void stm32_usb_setup(const uint8_t setup[8])
+{
+    const uint8_t type = setup[0], request = setup[1];
+    const uint16_t value = word(setup + 2), index = word(setup + 4), size = word(setup + 6);
+    control_remaining = 0;
+    control_zlp = line_pending = false;
+    if ((type & 0x60U) == 0U && standard(type, request, value, index, size))
     {
         return;
     }
-
-    if (hpcd->Init.speed != PCD_SPEED_FULL)
+    if (configured && index == 0U)
     {
-        Error_Handler();
-        return;
+        if (type == 0x21U && request == 0x20U && size == sizeof(line_coding))
+        {
+            line_pending = true;
+            stm32_pma_receive(0, control, sizeof(line_coding));
+            return;
+        }
+        if (type == 0xa1U && request == 0x21U)
+        {
+            reply(line_coding, sizeof(line_coding), size);
+            return;
+        }
+        if (type == 0x21U && (request == 0x22U || request == 0x23U) && size == 0U)
+        {
+            reply(NULL, 0, 0);
+            return;
+        }
     }
-
-    (void)USBD_LL_SetSpeed(pdev, USBD_SPEED_FULL);
-    (void)USBD_LL_Reset(pdev);
+    stall();
 }
 
-#if (USE_HAL_PCD_REGISTER_CALLBACKS == 1U)
-static void PCD_SuspendCallback(PCD_HandleTypeDef *hpcd)
-#else
-void HAL_PCD_SuspendCallback(PCD_HandleTypeDef *hpcd)
-#endif
+void stm32_usb_in(uint8_t endpoint)
 {
-    USBD_HandleTypeDef *pdev = usb_device_from_pcd(hpcd);
-
-    if (pdev != NULL)
+    if (endpoint == 0U)
     {
-        (void)USBD_LL_Suspend(pdev);
+        if (control_remaining != 0U)
+        {
+            send_control();
+        }
+        else if (control_zlp)
+        {
+            control_zlp = false;
+            send_control();
+        }
+        else
+        {
+            stm32_pma_receive(0, control, 0);
+        }
     }
-}
-
-#if (USE_HAL_PCD_REGISTER_CALLBACKS == 1U)
-static void PCD_ResumeCallback(PCD_HandleTypeDef *hpcd)
-#else
-void HAL_PCD_ResumeCallback(PCD_HandleTypeDef *hpcd)
-#endif
-{
-    USBD_HandleTypeDef *pdev = usb_device_from_pcd(hpcd);
-
-    if (pdev != NULL)
+    else if (endpoint == (STM32_USB_DATA_IN & 0x7fU) && tx_busy)
     {
-        (void)USBD_LL_Resume(pdev);
-    }
-}
-
-#if (USE_HAL_PCD_REGISTER_CALLBACKS == 1U)
-static void PCD_ISOOUTIncompleteCallback(PCD_HandleTypeDef *hpcd, uint8_t epnum)
-#else
-void HAL_PCD_ISOOUTIncompleteCallback(PCD_HandleTypeDef *hpcd, uint8_t epnum)
-#endif
-{
-    USBD_HandleTypeDef *pdev = usb_device_from_pcd(hpcd);
-
-    if (pdev != NULL)
-    {
-        (void)USBD_LL_IsoOUTIncomplete(pdev, epnum);
-    }
-}
-
-#if (USE_HAL_PCD_REGISTER_CALLBACKS == 1U)
-static void PCD_ISOINIncompleteCallback(PCD_HandleTypeDef *hpcd, uint8_t epnum)
-#else
-void HAL_PCD_ISOINIncompleteCallback(PCD_HandleTypeDef *hpcd, uint8_t epnum)
-#endif
-{
-    USBD_HandleTypeDef *pdev = usb_device_from_pcd(hpcd);
-
-    if (pdev != NULL)
-    {
-        (void)USBD_LL_IsoINIncomplete(pdev, epnum);
+        if (tx_zlp)
+        {
+            tx_zlp = false;
+            (void)stm32_pma_send(STM32_USB_DATA_IN, NULL, 0);
+        }
+        else
+        {
+            tx_busy = false;
+            stm32_pma_transmitted(tx_length);
+        }
     }
 }
 
-#if (USE_HAL_PCD_REGISTER_CALLBACKS == 1U)
-static void PCD_ConnectCallback(PCD_HandleTypeDef *hpcd)
-#else
-void HAL_PCD_ConnectCallback(PCD_HandleTypeDef *hpcd)
-#endif
+void stm32_usb_out(uint8_t endpoint, uint16_t length)
 {
-    USBD_HandleTypeDef *pdev = usb_device_from_pcd(hpcd);
-
-    if (pdev != NULL)
+    if (endpoint == 0U && line_pending)
     {
-        (void)USBD_LL_DevConnected(pdev);
+        line_pending = false;
+        if (length == sizeof(line_coding))
+        {
+            memcpy(line_coding, control, sizeof(line_coding));
+            reply(NULL, 0, 0);
+        }
+        else
+        {
+            stall();
+        }
+    }
+    else if (endpoint == STM32_USB_DATA_OUT && configured && length <= sizeof(bulk_rx))
+    {
+        stm32_pma_deliver(bulk_rx, length);
+        stm32_pma_receive(STM32_USB_DATA_OUT, bulk_rx, sizeof(bulk_rx));
     }
 }
 
-#if (USE_HAL_PCD_REGISTER_CALLBACKS == 1U)
-static void PCD_DisconnectCallback(PCD_HandleTypeDef *hpcd)
-#else
-void HAL_PCD_DisconnectCallback(PCD_HandleTypeDef *hpcd)
-#endif
+uint8_t CDC_Transmit(uint8_t channel, uint8_t *buffer, uint16_t length)
 {
-    USBD_HandleTypeDef *pdev = usb_device_from_pcd(hpcd);
-
-    if (pdev != NULL)
+    if (channel != 0U || !configured || tx_busy)
     {
-        (void)USBD_LL_DevDisconnected(pdev);
+        return 1U;
     }
+    tx_length = length;
+    tx_zlp = length != 0U && (length & (STM32_USB_PACKET - 1U)) == 0U;
+    tx_busy = true;
+    if (!stm32_pma_send(STM32_USB_DATA_IN, buffer, length))
+    {
+        tx_busy = false;
+        return 1U;
+    }
+    return 0U;
 }
 
-USBD_StatusTypeDef USBD_LL_Init(USBD_HandleTypeDef *pdev)
+uint8_t CDC_IsBusy(uint8_t channel)
 {
-    if ((pdev == NULL) || (pdev->id != DEVICE_FS))
-    {
-        return USBD_FAIL;
-    }
-
-    hpcd_USB_FS.pData = pdev;
-    pdev->pData = &hpcd_USB_FS;
-
-    if (configure_pma() != USBD_OK)
-    {
-        return USBD_FAIL;
-    }
-
-#if (USE_HAL_PCD_REGISTER_CALLBACKS == 1U)
-    if (HAL_PCD_RegisterCallback(&hpcd_USB_FS, HAL_PCD_SOF_CB_ID, PCD_SOFCallback) != HAL_OK)
-    {
-        return USBD_FAIL;
-    }
-    if (HAL_PCD_RegisterCallback(&hpcd_USB_FS, HAL_PCD_SETUPSTAGE_CB_ID, PCD_SetupStageCallback) != HAL_OK)
-    {
-        return USBD_FAIL;
-    }
-    if (HAL_PCD_RegisterCallback(&hpcd_USB_FS, HAL_PCD_RESET_CB_ID, PCD_ResetCallback) != HAL_OK)
-    {
-        return USBD_FAIL;
-    }
-    if (HAL_PCD_RegisterCallback(&hpcd_USB_FS, HAL_PCD_SUSPEND_CB_ID, PCD_SuspendCallback) != HAL_OK)
-    {
-        return USBD_FAIL;
-    }
-    if (HAL_PCD_RegisterCallback(&hpcd_USB_FS, HAL_PCD_RESUME_CB_ID, PCD_ResumeCallback) != HAL_OK)
-    {
-        return USBD_FAIL;
-    }
-    if (HAL_PCD_RegisterCallback(&hpcd_USB_FS, HAL_PCD_CONNECT_CB_ID, PCD_ConnectCallback) != HAL_OK)
-    {
-        return USBD_FAIL;
-    }
-    if (HAL_PCD_RegisterCallback(&hpcd_USB_FS, HAL_PCD_DISCONNECT_CB_ID, PCD_DisconnectCallback) != HAL_OK)
-    {
-        return USBD_FAIL;
-    }
-    if (HAL_PCD_RegisterDataOutStageCallback(&hpcd_USB_FS, PCD_DataOutStageCallback) != HAL_OK)
-    {
-        return USBD_FAIL;
-    }
-    if (HAL_PCD_RegisterDataInStageCallback(&hpcd_USB_FS, PCD_DataInStageCallback) != HAL_OK)
-    {
-        return USBD_FAIL;
-    }
-    if (HAL_PCD_RegisterIsoOutIncpltCallback(&hpcd_USB_FS, PCD_ISOOUTIncompleteCallback) != HAL_OK)
-    {
-        return USBD_FAIL;
-    }
-    if (HAL_PCD_RegisterIsoInIncpltCallback(&hpcd_USB_FS, PCD_ISOINIncompleteCallback) != HAL_OK)
-    {
-        return USBD_FAIL;
-    }
-#endif
-
-    return USBD_OK;
-}
-
-USBD_StatusTypeDef USBD_LL_DeInit(USBD_HandleTypeDef *pdev)
-{
-    PCD_HandleTypeDef *hpcd = pcd_from_usb_device(pdev);
-
-    if (hpcd == NULL)
-    {
-        return USBD_FAIL;
-    }
-
-    return usb_status_from_hal(HAL_PCD_DeInit(hpcd));
-}
-
-USBD_StatusTypeDef USBD_LL_Start(USBD_HandleTypeDef *pdev)
-{
-    PCD_HandleTypeDef *hpcd = pcd_from_usb_device(pdev);
-
-    if (hpcd == NULL)
-    {
-        return USBD_FAIL;
-    }
-
-    return usb_status_from_hal(HAL_PCD_Start(hpcd));
-}
-
-USBD_StatusTypeDef USBD_LL_Stop(USBD_HandleTypeDef *pdev)
-{
-    PCD_HandleTypeDef *hpcd = pcd_from_usb_device(pdev);
-
-    if (hpcd == NULL)
-    {
-        return USBD_FAIL;
-    }
-
-    return usb_status_from_hal(HAL_PCD_Stop(hpcd));
-}
-
-USBD_StatusTypeDef USBD_LL_OpenEP(USBD_HandleTypeDef *pdev, uint8_t ep_addr, uint8_t ep_type, uint16_t ep_mps)
-{
-    PCD_HandleTypeDef *hpcd = pcd_from_usb_device(pdev);
-
-    if (hpcd == NULL)
-    {
-        return USBD_FAIL;
-    }
-
-    return usb_status_from_hal(HAL_PCD_EP_Open(hpcd, ep_addr, ep_mps, ep_type));
-}
-
-USBD_StatusTypeDef USBD_LL_CloseEP(USBD_HandleTypeDef *pdev, uint8_t ep_addr)
-{
-    PCD_HandleTypeDef *hpcd = pcd_from_usb_device(pdev);
-
-    if (hpcd == NULL)
-    {
-        return USBD_FAIL;
-    }
-
-    return usb_status_from_hal(HAL_PCD_EP_Close(hpcd, ep_addr));
-}
-
-USBD_StatusTypeDef USBD_LL_FlushEP(USBD_HandleTypeDef *pdev, uint8_t ep_addr)
-{
-    PCD_HandleTypeDef *hpcd = pcd_from_usb_device(pdev);
-
-    if (hpcd == NULL)
-    {
-        return USBD_FAIL;
-    }
-
-    return usb_status_from_hal(HAL_PCD_EP_Flush(hpcd, ep_addr));
-}
-
-USBD_StatusTypeDef USBD_LL_StallEP(USBD_HandleTypeDef *pdev, uint8_t ep_addr)
-{
-    PCD_HandleTypeDef *hpcd = pcd_from_usb_device(pdev);
-
-    if (hpcd == NULL)
-    {
-        return USBD_FAIL;
-    }
-
-    return usb_status_from_hal(HAL_PCD_EP_SetStall(hpcd, ep_addr));
-}
-
-USBD_StatusTypeDef USBD_LL_ClearStallEP(USBD_HandleTypeDef *pdev, uint8_t ep_addr)
-{
-    PCD_HandleTypeDef *hpcd = pcd_from_usb_device(pdev);
-
-    if (hpcd == NULL)
-    {
-        return USBD_FAIL;
-    }
-
-    return usb_status_from_hal(HAL_PCD_EP_ClrStall(hpcd, ep_addr));
-}
-
-USBD_StatusTypeDef USBD_LL_SetUSBAddress(USBD_HandleTypeDef *pdev, uint8_t dev_addr)
-{
-    PCD_HandleTypeDef *hpcd = pcd_from_usb_device(pdev);
-
-    if (hpcd == NULL)
-    {
-        return USBD_FAIL;
-    }
-
-    return usb_status_from_hal(HAL_PCD_SetAddress(hpcd, dev_addr));
-}
-
-USBD_StatusTypeDef USBD_LL_Transmit(USBD_HandleTypeDef *pdev, uint8_t ep_addr, uint8_t *pbuf, uint32_t size)
-{
-    PCD_HandleTypeDef *hpcd = pcd_from_usb_device(pdev);
-
-    if (hpcd == NULL)
-    {
-        return USBD_FAIL;
-    }
-
-    return usb_status_from_hal(HAL_PCD_EP_Transmit(hpcd, ep_addr, pbuf, size));
-}
-
-USBD_StatusTypeDef USBD_LL_PrepareReceive(USBD_HandleTypeDef *pdev, uint8_t ep_addr, uint8_t *pbuf, uint32_t size)
-{
-    PCD_HandleTypeDef *hpcd = pcd_from_usb_device(pdev);
-
-    if (hpcd == NULL)
-    {
-        return USBD_FAIL;
-    }
-
-    return usb_status_from_hal(HAL_PCD_EP_Receive(hpcd, ep_addr, pbuf, size));
-}
-
-uint8_t USBD_LL_IsStallEP(USBD_HandleTypeDef *pdev, uint8_t ep_addr)
-{
-    PCD_HandleTypeDef *hpcd = pcd_from_usb_device(pdev);
-    uint8_t epnum = ep_addr & 0x7FU;
-
-    if (hpcd == NULL)
-    {
-        return 0U;
-    }
-
-    if ((ep_addr & 0x80U) != 0U)
-    {
-        return hpcd->IN_ep[epnum].is_stall;
-    }
-
-    return hpcd->OUT_ep[epnum].is_stall;
-}
-
-uint32_t USBD_LL_GetRxDataSize(USBD_HandleTypeDef *pdev, uint8_t ep_addr)
-{
-    PCD_HandleTypeDef *hpcd = pcd_from_usb_device(pdev);
-
-    if (hpcd == NULL)
-    {
-        return 0U;
-    }
-
-    return HAL_PCD_EP_GetRxCount(hpcd, ep_addr);
-}
-
-void USBD_LL_Delay(uint32_t delay_ms)
-{
-    HAL_Delay(delay_ms);
+    return channel != 0U || tx_busy;
 }
