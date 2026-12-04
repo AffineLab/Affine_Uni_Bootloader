@@ -43,7 +43,7 @@ foreach(file IN ITEMS Core/core_riscv.h Peripheral/inc/ch32v20x.h Startup/startu
 endforeach()
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 execute_process(COMMAND "${Python3_EXECUTABLE}" "${CH32_TARGET_DIR}/prepare_sdk.py"
-    "${AFFINE_CH32_SDK_DIR}" "${CH32_GENERATED}" "${ch32_sdk_usb}" RESULT_VARIABLE _prepare)
+    "${AFFINE_CH32_SDK_DIR}" "${CH32_GENERATED}" "${ch32_sdk_usb}" "${ch32_chip}" RESULT_VARIABLE _prepare)
 if(NOT _prepare EQUAL 0)
     message(FATAL_ERROR "Pinned CH32 SDK adaptation failed")
 endif()

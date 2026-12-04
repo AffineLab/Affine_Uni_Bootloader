@@ -3,6 +3,10 @@ from pathlib import Path
 import sys
 
 sdk, out, variant = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+# Optional: 'f8' for the CH32V203F8U6 boards (USBD SOF hook for the HSI trim).
+chip = sys.argv[4] if len(sys.argv) > 4 else 'c8'
+if chip not in ('c8', 'f8') or (chip == 'f8' and variant != 'usbd'):
+    raise SystemExit(f'unsupported CH32 chip/USB combination: {chip}/{variant}')
 out.mkdir(parents=True, exist_ok=True)
 
 
@@ -36,6 +40,12 @@ if variant == 'usbd':
         text = read(base + 'CONFIG/' + name)
         if name == 'usb_conf.h':
             text = replace(text, '(15)', '(4)')
+            if chip == 'f8':
+                # IMR_MSK already holds CNTR_SOFM; these call usb_usbd.c's
+                # SOF time stamp and window restarts from USB_Istr().
+                text = replace(text, '/* #define SOF_CALLBACK */', '#define SOF_CALLBACK')
+                text = replace(text, '/* #define RESET_CALLBAC K*/', '#define RESET_CALLBACK')
+                text = replace(text, '/* #define SUSP_CALLBACK */', '#define SUSP_CALLBACK')
         write(name, text)
     for name in ('usb_pwr.c', 'usb_istr.c'):
         write(name, read(base + 'CONFIG/' + name))
