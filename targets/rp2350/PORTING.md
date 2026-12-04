@@ -7,9 +7,18 @@ image for Pico 2 and RP2354. It uses the Pico 2 SDK configuration and a common
 The RP2354 reference uses a 12 MHz crystal and no board pins.
 No RISC-V, Non-secure execution, core-1 launch, OTP writes, hardware secure boot,
 or partition-table provisioning is implemented.
-All identities are **proposals**: target R235 `0x52323335`, layout R23A
-`0x52323341`, boards Pico 2 R23P `0x52323350` and RP2354 R354 `0x52333534`,
-revision 1, USB `AFF1:52B4`. Metadata and security state record the board ID.
+Target `5` uses layout `0x00050001`, board `0x00050001` on Pico 2 and
+`0x00050002` on RP2354. The board revision is 1 and the USB identity is
+`AFF1:52BF`. Metadata and security state record the board ID.
+
+## Migration to numeric IDs
+
+The bootloader refuses installed applications with legacy IDs and waits for
+a fresh install. Probe for the numeric IDs and reflash the application with
+those IDs. Regenerate any signed manifest. The security state under the old
+IDs is ignored. The next successful application install rebuilds it from a
+rollback floor of zero. Signed installations lose the previous rollback
+protection during this transition.
 
 ## Dependencies and build
 

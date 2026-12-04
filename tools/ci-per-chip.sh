@@ -55,10 +55,22 @@ cmake -S . -B "$dir" -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/riscv-none
     -DAFFINE_BUILD_CH32V203=ON "-DAFFINE_CH32_SDK_DIR=$AFFINE_CH32_SDK_DIR"
 cmake --build "$dir" --target ch32v203_bl_updater
 check_size "CH32 merged per-chip" "$dir/bootloader_ch32v203.bin" 23500 23500
+check_size "CH32 merged updater" "$dir/ch32v203_bl_updater.bin" 31744 31744
 python3 tools/check_ch32.py "$dir"
 python3 tools/check_ch32_updater.py "$dir" merged
 cp "$dir"/{bootloader_ch32v203,ch32v203_bl_updater}.bin "$artifacts/"
 for usb in usbd usbfs; do provision bootloader_ch32v203 "${usb}_ref" "$usb"; done
+
+dir="$per_chip/ch32v203-f8"
+cmake -S . -B "$dir" -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/riscv-none-elf-gcc.cmake \
+    -DAFFINE_BUILD_CH32V203=ON -DAFFINE_CH32_F8=ON "-DAFFINE_CH32_SDK_DIR=$AFFINE_CH32_SDK_DIR"
+cmake --build "$dir" --target ch32v203_f8_bl_updater
+check_size "CH32 F8 per-chip" "$dir/bootloader_ch32v203.bin" 23552 23552
+python3 tools/check_ch32.py "$dir"
+python3 tools/check_ch32_updater.py "$dir" usbd
+cp "$dir/bootloader_ch32v203.bin" "$artifacts/bootloader_ch32v203_f8.bin"
+cp "$dir/ch32v203_f8_bl_updater.bin" "$artifacts/"
+for board in monica_lite_v2 monica_std_v2; do provision bootloader_ch32v203_f8 "$board" "$board"; done
 
 dir="$per_chip/rp2350"
 cmake -S targets/rp2350 -B "$dir" -G Ninja -DCMAKE_BUILD_TYPE=MinSizeRel \

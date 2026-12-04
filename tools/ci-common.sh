@@ -1,5 +1,9 @@
 # Shared by CI and release after changing to the repository root.
 
+boot_target_id() {
+    python3 -c 'import sys; sys.path.insert(0, "tools"); from boot_ids import target_id; print(target_id(sys.argv[1]))' "$1"
+}
+
 check_f072_size() {
     local stem="$1"
     check_size STM32F072 "${stem}.bin" 24576 24576

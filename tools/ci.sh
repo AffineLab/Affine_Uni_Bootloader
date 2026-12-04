@@ -37,7 +37,7 @@ image[0:8] = bytes.fromhex("0080002009600008")
 path.write_bytes(image)
 PY
 
-    manifest_smoke "${image_path}" 0x47343331 "${BUILD_ROOT}/manifest-smoke"
+    manifest_smoke "${image_path}" "$(boot_target_id stm32g431)" "${BUILD_ROOT}/manifest-smoke"
 }
 
 # Start from an empty BUILD_ROOT, except for the SDK the workflow fetched there.
@@ -152,10 +152,10 @@ for usb in usbd usbfs; do
         "${legacy[@]}" -DAFFINE_BUILD_CH32V203=ON "-DAFFINE_BOOT_CH32_USB=${usb}" \
         "-DAFFINE_CH32_SDK_DIR=${AFFINE_CH32_SDK_DIR}"
     ninja -C "${BUILD_ROOT}/ch32v203-${usb}" bootloader_ch32v203
-    check_size "CH32V203-${usb}" "${BUILD_ROOT}/ch32v203-${usb}/bootloader_ch32v203.bin"
+    check_size "CH32V203-${usb}" "${BUILD_ROOT}/ch32v203-${usb}/bootloader_ch32v203.bin" 23552 23552
     python3 tools/check_ch32.py "${BUILD_ROOT}/ch32v203-${usb}"
     ninja -C "${BUILD_ROOT}/ch32v203-${usb}" "ch32v203_bl_updater_${usb}"
-    check_size "CH32V203-updater-${usb}" "${BUILD_ROOT}/ch32v203-${usb}/ch32v203_bl_updater_${usb}.bin" 32768 31744
+    check_size "CH32V203-updater-${usb}" "${BUILD_ROOT}/ch32v203-${usb}/ch32v203_bl_updater_${usb}.bin" 31744 31744
     python3 tools/check_ch32_updater.py "${BUILD_ROOT}/ch32v203-${usb}" "${usb}"
 done
 

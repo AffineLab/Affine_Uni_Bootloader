@@ -1,33 +1,51 @@
-# CH32V203 C8 port
+# CH32V203 C8 and F8 port
 
-This is a CH32V203C8T6 port for QingKe V4B, tested on a WeAct CH32V203C8T6
-board (results at the end). Identities remain proposals for release. It uses
+The C8 image was tested with the historical IDs on a WeAct CH32V203C8T6.
+The F8 image supports CH32V203F8U6 on Monica Lite V2 and Monica Std V2.
+The port uses
 external `openwch/ch32v20x` commit
 `b375bbbc7dfe8642d6fb7c17e6d3207ee1c3c9c1`; the SDK remains read-only.
 CMake requires this Git commit, rejects tracked changes, checks required files,
 and requires the expected SDK adaptation inputs.
 `tools/fetch_ch32_sdk.sh <build-directory>/ch32-sdk` provides a SHA-pinned fetch.
 
+## Migration to numeric IDs
+
+The bootloader refuses installed applications with legacy IDs and waits for
+a fresh install. Probe for the numeric IDs and reflash the application with
+those IDs. Regenerate any signed manifest. The security state under the old
+IDs is ignored. The next successful application install rebuilds it from a
+rollback floor of zero. Signed installations lose the previous rollback
+protection during this transition.
+
 ## Build
 
-Use xPack riscv-none-elf-gcc **15.2.0-1**, CMake, Ninja and Python 3:
+Use xPack riscv-none-elf-gcc **15.2.0-1**, CMake, Ninja and Python 3.
+The per-chip C8 build supports both USB controllers. The regular linker and
+CI enforce the 23,500-byte limit for that merged image.
 
 ```sh
-cmake -S . -B build-ch32-usbd -G Ninja \
+cmake -S . -B build-ch32-c8 -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/riscv-none-elf-gcc.cmake \
   -DAFFINE_BUILD_CH32V203=ON \
   -DAFFINE_RISCV_TOOLCHAIN_ROOT=/path/to/xpack-riscv-none-elf-gcc-15.2.0-1/bin \
   -DAFFINE_CH32_SDK_DIR=/path/to/ch32v20x \
-  -DAFFINE_BOOT_CH32_USB=usbd -DAFFINE_CH32_HSE_HZ=8000000
-cmake --build build-ch32-usbd --target bootloader_ch32v203
-python3 tools/check_ch32.py build-ch32-usbd
+  -DAFFINE_CH32_HSE_HZ=8000000
+cmake --build build-ch32-c8 --target bootloader_ch32v203 ch32v203_bl_updater
+python3 tools/check_ch32.py build-ch32-c8
 ```
 
-Repeat in `build-ch32-usbfs` with `AFFINE_BOOT_CH32_USB=usbfs`.
+For single-controller legacy fixtures, set `AFFINE_PER_CHIP_BOOTLOADER=OFF`
+and choose `AFFINE_BOOT_CH32_USB=usbd` or `usbfs` in separate build directories.
 `RISCV_NONE_ELF_TOOLCHAIN_ROOT` or `PATH` can select the toolchain instead.
 A separate build tree is required from Arm builds. Both variants retain the
 shared core's RSA-2048/SHA-256 verification, AES-128-CTR and policy options.
 The default policy still permits unsigned updates, as on the other targets.
+
+The merged C8 image divides the 64-bit SysTick count in 16-bit limbs using
+32-bit arithmetic. At 48 MHz this returns the same wrapped millisecond count
+without linking the generic 64-bit divider. The counter read still checks the
+high word across rollover.
 
 Compile with `-march=rv32imac_zicsr_zifencei -mabi=ilp32`, GNU C11, `-Os`,
 LTO and `-msmall-data-limit=0`. Link with `-march=rv32imc -mabi=ilp32
@@ -58,7 +76,7 @@ from Affine policy or assumptions; none is a hardware measurement.
 | Flash clock caveat above 120 MHz | `EVT/EXAM/FLASH/FLASH_Program/User/main.c` notes zero-wait and non-zero-wait regions and the need for HCLK / 2 above 120 MHz; FLASH_CTLR SCKMOD defaults flash access to half the system clock. At our 48 MHz no high-speed flash-clock change is required. Root `README.md` advertises zero-wait operation for the family. The **exact C8 zero/non-zero-wait split is not established** by the supplied source; `Datasheet/` contains download links only. We use only nominal 64 KiB, no presumed extended capacity. |
 | USBD peripheral clock on APB1, USB_LP_CAN1_RX0 IRQ, internal pull-up; PA11/12 setup | `EVT/EXAM/USB/USBD/SimulateCDC/User/USBLIB/CONFIG/hw_config.c`: Set_USBConfig, USB_Port_Set and interrupt setup. No UART, debug prints, EXTI wake IRQ or low-power clock switch is included in this port. |
 | USBFS peripheral on AHB, USBFS IRQ, DMA buffers aligned to 4 bytes | `EVT/EXAM/USB/USBFS/DEVICE/SimulateCDC/User/USB_Device/ch32v20x_usbfs_device.[ch]`: USBFS_RCC_Init, USBFS_Device_Init, USBFS_Device_Endp_Init and endpoint buffers. The tested WeAct connector uses PA11/PA12 (USBD), so USBFS was not reachable there; no alternative USBFS pinout is inferred. |
-| Both CDC examples: EP0 64, notification IN `0x81`, bulk OUT `0x02`, bulk IN `0x83`, FS bulk 64 | Both examples' usb_desc.[ch] and endpoint initialization/callbacks. The port authors its own matching CDC descriptors with proposed VID/PID, no fabricated USB serial number (iSerialNumber=0). |
+| Both CDC examples: EP0 64, notification IN `0x81`, bulk OUT `0x02`, bulk IN `0x83`, FS bulk 64 | Both examples' usb_desc.[ch] and endpoint initialization/callbacks. The port uses Affine CDC descriptors. The C8 build has no USB serial number. |
 | D6 entry instruction followed by absolute-address vector table; mtvec = vector base OR 3 | `EVT/EXAM/SRC/Startup/startup_ch32v20x_D6.S`: .init _start, .vector _vector_base (63 words), handle_reset configures mtvec. `EVT/EXAM/SRC/Ld/Link.ld` places .init before .vector. |
 | Upstream GCC uses software machine-interrupt prologues | Affine adaptation: WCH's `interrupt("WCH-Interrupt-fast")` is unavailable in xPack; generated startup changes CSR 0x804 from 3 (SDK comment: nesting/hardware stack enable) to 0. USB handlers use `interrupt("machine")`. Hardware nesting/stacking is disabled for this bootloader. SDK pipeline/prediction CSR 0xBC0 and vector mode remain as supplied. USBD enumeration, app handover and an app SysTick IRQ work on the tested board after the Machine-mode fix below; USBFS is unverified. |
 | Keep bootloader main in Machine mode: write mstatus=`0x1888` before mret | SDK D6 startup writes `0x88` (MPP=U) before mret into main. On the board the main-context `csrw mtvec` then trapped after detach; prepare_sdk.py selects MPP=M. check_ch32.py checks the adapted startup sequence; host fixtures reject the old value. |
@@ -68,7 +86,7 @@ from Affine policy or assumptions; none is a hardware measurement.
 | ECC count = 0 | FLASH_Status / FLASH flags in `EVT/EXAM/SRC/Peripheral/inc/ch32v20x_flash.h` and FLASH_GetStatus in its driver expose busy/protection status, no flash ECC handler. No claim about physical fault tolerance is made. |
 | One-shot SRAM request, magic `0x424F4F54` at `0x20004F00` | Affine policy, following AT32; address derived from SDK SRAM end `0x20005000` minus `0x100`. Linker excludes the last 256 bytes from boot stack/BSS initialization. On the tested board the request survives NVIC_SystemReset and is consumed once. Retention across other reset/power conditions is unverified, not an SDK guarantee. |
 
-## Layout and proposed identities
+## Layout and identities
 
 | Region | Flash-access addresses (execution alias where applicable) | Size |
 | --- | --- | --- |
@@ -85,19 +103,31 @@ this area too; C initialization must not clear the request before consumption.
 Changing part/capacity/layout requires coordinated edits to board_config.h and
 the linker script, plus a new reviewed layout ID. HSE and USB are CMake options.
 
-**All identities below are proposals that need confirmation:**
+- Target `6`, USB VID:PID `AFF1:52BF`.
+- C8 reference board `0x00060001`, layout `0x00060001`.
+- Monica Lite V2 board `0x00060002` and Monica Std V2 board `0x00060003`, F8 layout `0x00060002`.
 
-- Target C203 = `0x43323033`.
-- Layout C20A = `0x43323041`.
-- Reference board C20R = `0x43323052`, board revision 1.
-- USB VID:PID `AFF1:52B5` (the next proposal after AT32 52B3 and RP2350 52B4).
+Build F8 in a separate directory with `-DAFFINE_CH32_F8=ON` and `usbd`.
+Use the `monica_lite_v2` or `monica_std_v2` preset with the F8 BIN. The
+generic C8 and F8 images have different flash and clock setup. Provisioning
+and the updater check the layout before applying a record or writing flash.
+
+F8 uses HSI with USB SOF trimming and the USBD pin routing for F8U6. Its
+boot and SRAM reservations match C8. The app spans `0x08006000` through
+`0x08034FFF` (188 KiB), the metadata copies start at `0x08035000` and
+`0x08036000`, and `0x08037000` through `0x08037FFF` is outside Uni's managed
+range. Flash access uses enhanced-read mode with a RAM worker during
+programming and erase. The geometry and device setup come from
+`36adb39bffe4081566a1f696e4304b1a8055a156` on `feat/ch32v203-f8u6`, in
+`targets/ch32v203/board_config.h`, `flash_f8.c`, `system_f8.c` and `PORTING.md`.
+F8 still needs board validation.
 
 ## Application and jump contract
 
 Link an application at **`0x00006000`**, using the SDK D6 startup and linker
 ordering: a JAL x0 or C.J at _start, padded to four bytes; .vector follows at
 `0x00006004` and .vector[0] must equal _start. Reset code must lie inside the
-32 KiB app slot, after the 63-word vector table. There is **no Arm SP/reset
+app slot for the selected layout, after the 63-word vector table. There is **no Arm SP/reset
 pair** and no VTOR. The protocol/target config and CRC/SHA/metadata reads still use the flash-access
 address `0x08006000`. The application startup establishes sp and gp and installs
 its own mtvec as usual. Its linker must reserve the request area and keep its

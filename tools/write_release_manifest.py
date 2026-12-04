@@ -8,6 +8,7 @@ import sys
 import zlib
 
 from provision import CHIPS, RECORD, TRANSPORT, placeholder, record_offset
+from boot_ids import identity, target_id, wildcard
 
 
 def describe_bootloader(path, data, require_anti):
@@ -29,7 +30,7 @@ def describe_bootloader(path, data, require_anti):
         offset = record_offset(data, chip, allow_stamped=True)
         raw = data[offset:offset + RECORD.size]
         entry["target_id"] = f"0x{target:08X}"
-        entry["provisioned"] = raw != placeholder(target)
+        entry["provisioned"] = raw not in (placeholder(target), placeholder(target, f8=True))
         if entry["provisioned"]:
             magic, version, size, board, revision, layout, transport, usb, uart, clock, gpio, reserved, crc = RECORD.unpack(raw)
             if (magic, version, size, reserved, crc) != (0x31445242, 1, RECORD.size, b"\xff" * 34, zlib.crc32(raw[:-4])):
@@ -55,11 +56,11 @@ def write_manifest(dist, version, commit, require_anti):
         if path.parent == dist:
             entry.update(describe_bootloader(path, data, require_anti))
             if path.name == "stm32f072_lite_r1_migration.bin":
-                entry.update(role="legacy_lite_r1_rom_dfu_migration", application_board_id="0x4D4C5231",
-                             application_layout_id="0x46303741")
-            elif path.suffix == ".bin" and not path.stem.startswith("affine_esp32s3_") and (
-                    "_bl_updater" in path.stem or path.stem.endswith("_test_app")):
-                entry["application_board_id"] = "0xFFFFFFFF"
+                entry.update(role="legacy_lite_r1_rom_dfu_migration", application_board_id=f"0x{identity('monica_lite_r1', True)[1]:08X}",
+                             application_layout_id=f"0x{identity('monica_lite_r1', True)[2]:08X}")
+            elif path.suffix == ".bin" and ("_bl_updater" in path.stem or path.stem.endswith("_test_app")):
+                family = next((chip for chip in (*CHIPS, "esp32s3") if chip in path.stem), "stm32g431")
+                entry["application_board_id"] = f"0x{wildcard(target_id(family)):08X}"
             elif path.name == "affine_esp32s3_agent_logcdc.bin":
                 entry["role"] = "diagnostic_factory_agent"
         artifacts.append(entry)
@@ -79,9 +80,19 @@ def write_manifest(dist, version, commit, require_anti):
 Source commit `{commit}`. Protocol version `{protocol}`.
 
 Factory installation uses a board-stamped BIN or UF2. Generic per-chip BINs
-need a board record from `tools/provision.py`. CH32V203 uses a common image for
-USBD and USBFS with a controller-specific board stamp. The manifest lists each
-stamped BIN's board and layout.
+need a board record from `tools/provision.py`. CH32V203 C8 uses a common image
+for USBD and USBFS with a controller-specific board stamp. The F8 layout uses
+a separate USBD image for Monica Lite V2 and Monica Std V2. The manifest
+lists each stamped BIN's board and layout.
+
+Bootloaders use numeric target, board and layout IDs and enumerate as
+`AFF1:52BF`. Install a migration updater with the IDs reported by the old
+bootloader. After migration, the old application metadata is rejected and the
+bootloader waits for a fresh application install. Probe again, then reflash the
+application with the new IDs and regenerate its signed manifest if required.
+The old security state is ignored. The next successful application install
+rebuilds it from a rollback floor of zero. Signed production installations
+lose the previous rollback protection during this transition.
 
 STM32 production images enforce signed updates with `production_public_key.pem`.
 Anti-rollback is {"required for every signed update" if require_anti else "available when requested by the manifest"}.

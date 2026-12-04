@@ -1,5 +1,19 @@
 # STM32F072 bootloader updaters
 
+## Migration to numeric IDs
+
+Target `3` uses layout `0x00030001`, board `0x00030001` on Monica and board
+`0x00030002` on Monica Lite R1. Install the Lite R1 migration app through the
+old bootloader with the exact legacy IDs, then use ROM DFU for the first
+numeric-ID installation. After DFU, install the regular application again.
+
+The bootloader refuses installed applications with legacy IDs and waits for
+a fresh install. Probe for the numeric IDs and reflash the application with
+those IDs. Regenerate any signed manifest. The security state under the old
+IDs is ignored. The next successful application install rebuilds it from a
+rollback floor of zero. Signed installations lose the previous rollback
+protection during this transition.
+
 ## Provisioned images
 
 Build `stm32f072_bl_updater` with `AFFINE_BUILD_STM32F072=ON`. The per-chip
@@ -52,9 +66,9 @@ last page covered by the stamp when that erase will change the checksum.
    Select the file for the board's transport. Keep power stable while the
    first page is replaced. A whole-chip erase would discard the app and
    metadata outside the boot region.
-4. Confirm the new board record and install the normal application through
-   Uni. If the migration app remains installed, it returns to the new
-   bootloader when its provisioned Lite R1 guard and body validate.
+4. Confirm the new board record and wait for Uni on the selected transport.
+   The legacy migration app's metadata is no longer valid. Install the
+   normal application with the numeric board and layout IDs.
 
 Later updates use `stm32f072_bl_updater.bin`. They compare and keep the
 complete first page, invalidate the old trailer before writing the body,

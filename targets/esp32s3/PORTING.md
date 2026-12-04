@@ -6,6 +6,15 @@ lives in `ota_0`. Native USB (GPIO19/20) carries only Uni CDC protocol frames;
 UART0 at 115200 baud carries all logs through the board's USB-UART connector.
 The agent uses 16 MiB flash in DIO mode at 40 MHz, with PSRAM disabled.
 
+## Migration to numeric IDs
+
+The bootloader refuses installed applications with legacy IDs and waits for
+a fresh install. Probe for the numeric IDs and reflash the application with
+those IDs. Regenerate any signed manifest. The security state under the old
+IDs is ignored. The next successful application install rebuilds it from a
+rollback floor of zero. Signed installations lose the previous rollback
+protection during this transition.
+
 ## Build
 
 From the repository root in an IDF v6.1.1 PowerShell environment:
@@ -109,14 +118,11 @@ or the pinned managed component as marked. No IDF v5 API layout is assumed.
 | Milliseconds, watchdog, restart | `components/esp_timer/include/esp_timer.h`: `esp_timer_get_time`; `components/esp_system/include/esp_task_wdt.h`: status/add/reset; `esp_system.h`: `esp_restart` and reset reasons. Main subscribes to the initialized task WDT and also yields regularly for watched idle tasks during erase/CRC/SHA. |
 | CDC and serial descriptor | Managed `espressif__esp_tinyusb` 3.0.1: `include/tinyusb.h`, `include/tinyusb_default_config.h`, `include/tinyusb_cdc_acm.h`, `tinyusb_cdc_acm.c`, `usb_descriptors.c`, `Kconfig`. Default descriptors use our VID/PID/strings and the base MAC as twelve uppercase hex digits. RX callbacks run in the TinyUSB task and only drain bytes into an 8 KiB FreeRTOS stream buffer. One main task owns the core and TX queue. |
 
-## Proposed identities and protocol
+## Identities and protocol
 
-Confirm all identities before release:
-
-- Target ES3S: `0x45533353`.
-- WeAct N16R8 board ES3W: `0x45533357`, revision 1.
-- Layout ES3A: `0x45533341`.
-- Native CDC VID:PID: `AFF1:52B6`.
+- Target `7`.
+- WeAct N16R8 board and layout `0x00070001`, board revision 1.
+- Native CDC VID:PID `AFF1:52BF`.
 - Manufacturer `Affine`, product `Affine Uni Bootloader ES3S`, serial from MAC.
 
 The five shared core files implement the unchanged Uni protocol, manifest v3,
@@ -128,7 +134,7 @@ development keys using `-D AFFINE_BOOT_KEYS_HEADER=<generated-header>` and the
 core's established key provisioning scheme before
 relying on authentication in a product.
 
-`tools/boot_test.py` adds only the target defaults entry. Its BEGIN timeout is
+The `tools/boot_test.py` BEGIN timeout is
 **60 s**: erasing the full 4 MiB slot (1024 sectors) took 28 s on the board when
 every sector held data, 6 s when they were blank. Transfers run at about
 60 KB/s (154 KB test app: 3.9 s end to end; 4 MiB: 70 s of DATA).
@@ -155,8 +161,8 @@ Add `-D AFFINE_BOOT_KEYS_HEADER=<header>` (from
 `CONFIG_AFFINE_AGENT_LOG_CDC` (in `sdkconfig.logcdc`, with
 `CONFIG_TINYUSB_CDC_COUNT=2`) gives:
 
-- Interface 0 (`MI_00`): the Uni protocol, unchanged. Use this port with
-  `boot_test.py`; both ports share `AFF1:52B6`.
+- Interface 0 (`MI_00`) carries the Uni protocol. Use this port with
+  `boot_test.py`. Both ports share `AFF1:52BF`.
 - Interface 2 (`MI_02`): the logs, also still on UART0. Lines wait in a 4 KiB
   ring until a host has held the port open for 200 ms (pyserial sets DTR and
   RTS in separate requests, and each line-state change can flush TinyUSB's TX
@@ -166,7 +172,7 @@ Add `-D AFFINE_BOOT_KEYS_HEADER=<header>` (from
   `RTC_CNTL_USB_CONF`, which survives `esp_restart()`; the hook disconnects,
   routes the PHY back to USB-Serial-JTAG and only then sets
   `RTC_CNTL_FORCE_DOWNLOAD_BOOT`. Without that the ROM has no USB and the host
-  keeps a dead `AFF1:52B6` device.
+  keeps a dead `AFF1:52BF` device.
 
 `tools/ci_esp32s3.sh` builds this variant and fails if the release agent has it
 enabled.

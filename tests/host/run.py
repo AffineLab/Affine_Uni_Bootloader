@@ -34,9 +34,11 @@ sys.path.insert(0, str(REPO / "tools"))
 from check_ch32 import check_startup
 from updater_generator_test import check_arm as check_arm_capsules, check_ch32 as check_ch32_capsules
 from provision_review_test import check_provision_review
+from boot_ids import IDS, target_id, wildcard
+from ids_test import check_ids
 TOOL = REPO / "tools" / "boot_test.py"
 AES_KEY = "00112233445566778899aabbccddeeff"
-TARGET_ID = "0x47343331"
+TARGET_ID = hex(target_id("stm32g431"))
 CORE_SOURCES = [REPO / "src" / f"{name}.c" for name in ("bootloader", "boot_protocol", "boot_image", "boot_security", "boot_crypto")]
 
 results: list[tuple[str, bool]] = []
@@ -70,6 +72,8 @@ def run_updater_test(cc, out, stem, source, label, flags=(), optimize="-O2"):
 
 
 def run_board_tests(cc, out, core, fixtures):
+    check_ids()
+    check("New and legacy USB PID discovery and scoped application wildcard", True)
     check_provision_review()
     check("Provisioning guard profiles, Keychip policy and compact record slots", True)
     logs = out / "logs"
@@ -89,7 +93,7 @@ def run_board_tests(cc, out, core, fixtures):
     board = out / ("board_updater" + suffix)
     must([*common, "-DAFFINE_UPDATER_PER_CHIP", HERE / "board_updater_test.c",
           *(REPO / "targets/common" / name for name in
-            ("boot_updater.c", "boot_updater_board.c", "boot_board_record.c")),
+            ("boot_updater.c", "boot_updater_board.c", "boot_board_record.c", "boot_legacy_identity.c")),
           REPO / "targets/stm32f072/blupdater/legacy_monica.c",
           REPO / "src/boot_protocol.c", REPO / "src/boot_crypto.c", "-o", board])
     result = run([board])
@@ -122,8 +126,9 @@ def make_fixtures(fx: pathlib.Path) -> None:
     rng = random.Random(1)
     image = bytearray(rng.getrandbits(8) for _ in range(8192))
     image[0:8] = struct.pack("<II", 0x20008000, 0x08006101)
+    image[64:76] = struct.pack("<3I", IDS["BOOT_APP_TEST_MAGIC"], IDS["BOOT_APP_TEST_VERSION"], int(TARGET_ID, 0))
     (fx / "app.bin").write_bytes(image)
-    for name, extra in (("plain", []), ("wildcard", ["--board-id", "0xffffffff"]),
+    for name, extra in (("plain", []), ("wildcard", ["--board-id", hex(wildcard(int(TARGET_ID, 0)))]),
                         ("ar9", ["--anti-rollback", "--security-version", "9"]),
                         ("ar5", ["--anti-rollback", "--security-version", "5"])):
         must([sys.executable, TOOL, "COM0", "flash", fx / "app.bin", "--dry-run", "--target-id", TARGET_ID,
@@ -137,7 +142,7 @@ def make_fixtures(fx: pathlib.Path) -> None:
     (fx / "ch32-app.bin").write_bytes(ch32_image + b"\xff")
     for name, extra in (("signed", []), ("encrypted", ["--encrypted"])):
         must([sys.executable, TOOL, "COM0", "flash", fx / "ch32-odd.bin", "--dry-run",
-              "--target-id", "0x43323033", "--manifest-key", fx / "key.pem", "--manifest-key-id", "2",
+              "--target-id", hex(target_id("ch32v203")), "--manifest-key", fx / "key.pem", "--manifest-key-id", "2",
               "--anti-rollback", "--security-version", "9",
               "--manifest-nonce", "000102030405060708090A0B0C0D0E0F",
               *extra, "--manifest-out", fx / f"ch32-{name}.manifest"])
@@ -154,7 +159,7 @@ def build(cc: str, out: pathlib.Path, fx: pathlib.Path) -> dict[str, pathlib.Pat
     bins = {name: out / f"{name}{exe}" for name in ("core_test", "board_core", "uart_sim", "dual_sim")}
 
     must([*common, HERE / "core_test.c", *CORE_SOURCES, *libs, "-o", bins["core_test"]])
-    must([*common, "-DAFFINE_PER_CHIP_BOARD", HERE / "core_test.c", *CORE_SOURCES, *libs, "-o", bins["board_core"]])
+    must([*common, "-DAFFINE_PER_CHIP_BOARD", "-DAFFINE_MIGRATION_IDS", HERE / "core_test.c", *CORE_SOURCES, *libs, "-o", bins["board_core"]])
     must([*common, HERE / "uart_sim.c", *CORE_SOURCES, *libs, "-o", bins["uart_sim"]])
     must([*common, *f072, "-Dmain=target_main", "-c", REPO / "targets" / "stm32f072" / "main.c", "-o", out / "f072_main.o"])
     must([*common, *f072, HERE / "dual_sim.c", out / "f072_main.o", REPO / "targets" / "stm32f072" / "transport.c",

@@ -36,6 +36,17 @@ to `0x20007F00` and resets. A recognizable untouched image can also receive
 the request after a refusal. After possible damage the updater halts with
 interrupts disabled and services the watchdog.
 
+## Migration to numeric IDs
+
+Target `1` uses board and layout `0x00010001` on Mai.
+
+The bootloader refuses installed applications with legacy IDs and waits for
+a fresh install. Probe for the numeric IDs and reflash the application with
+those IDs. Regenerate any signed manifest. The security state under the old
+IDs is ignored. The next successful application install rebuilds it from a
+rollback floor of zero. Signed installations lose the previous rollback
+protection during this transition.
+
 ## Board test order
 
 1. Confirm BOOT0 recovery and capture the settings page and identity.

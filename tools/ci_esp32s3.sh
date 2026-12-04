@@ -56,4 +56,4 @@ build_project test_app test-app-crash \
 grep -q '^CONFIG_AFFINE_TEST_CRASH=y' "$B/test-app-crash/sdkconfig"
 test_app="$B/test_app/affine_esp32s3_test_app.bin"
 check_partition_size "$test_app" 4194304 "ESP32-S3 test app"
-manifest_smoke "$test_app" 0x45533353 "${BUILD_ROOT:-build-ci}/esp32s3-manifest-smoke"
+manifest_smoke "$test_app" "$(boot_target_id esp32s3)" "${BUILD_ROOT:-build-ci}/esp32s3-manifest-smoke"

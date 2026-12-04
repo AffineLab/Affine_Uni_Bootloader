@@ -4,17 +4,17 @@ Update Affine boards over USB CDC or, on STM32F072, UART. The shared core checks
 
 ## Targets
 
-| Target | Boards | USB PID | Application slot |
+| Target | Boards | Target ID | Application slot |
 | --- | --- | --- | ---: |
-| [STM32F072](targets/stm32f072/PORTING.md) | Monica, Monica Lite R1 | `0x52B2` | 102 KiB |
-| [STM32G431](targets/stm32g431/PORTING.md) | Mai / Curva | `0x52B0` | 92 KiB |
-| [STM32H503](targets/stm32h503/PORTING.md) | Linnea, Keychip | `0x52B1` | 88 / 40 KiB |
-| [AT32F405](targets/at32f405/PORTING.md) | Reference, OTGFS1 or OTGHS | `0x52B3` | 228 KiB |
-| [CH32V203](targets/ch32v203/PORTING.md) | C8, USBD or USBFS | `0x52B5` | 32 KiB |
-| [RP2350 / RP2354](targets/rp2350/PORTING.md) | Pico 2, RP2354 | `0x52B4` | 2008 KiB |
-| [ESP32-S3](targets/esp32s3/PORTING.md) | WeAct N16R8 | `0x52B6` | 4 MiB |
+| [STM32F072](targets/stm32f072/PORTING.md) | Monica, Monica Lite R1 | 3 | 102 KiB |
+| [STM32G431](targets/stm32g431/PORTING.md) | Mai / Curva | 1 | 92 KiB |
+| [STM32H503](targets/stm32h503/PORTING.md) | Linnea, Keychip | 2 | 88 / 40 KiB |
+| [AT32F405](targets/at32f405/PORTING.md) | Reference, OTGFS1 or OTGHS | 4 | 228 KiB |
+| [CH32V203](targets/ch32v203/PORTING.md) | C8 reference, Monica Lite V2, Monica Std V2 | 6 | 32 / 188 KiB |
+| [RP2350 / RP2354](targets/rp2350/PORTING.md) | Pico 2, RP2354 | 5 | 2008 KiB |
+| [ESP32-S3](targets/esp32s3/PORTING.md) | WeAct N16R8 | 7 | 4 MiB |
 
-The USB VID is `0xAFF1`. The target notes record proposed identities, flash addresses, link and reset requirements, and recovery procedures. Target, board, and layout IDs are defined in [boot_target_ids.h](include/boot_target_ids.h). The [F401 layout template](targets/stm32f401/board_config.h) and [minimal platform stub](targets/stub/boot_platform_stub.c) are available for bring-up.
+USB bootloaders use `AFF1:52BF`. Hosts use the target ID from device info to distinguish chips and recognize legacy PIDs `0x52B0`–`0x52B6` during migration. [boot_target_ids.h](include/boot_target_ids.h) defines target, board, and layout IDs. Target 8 is reserved for STM32F401.
 
 ## Build and release
 
@@ -29,9 +29,10 @@ Native targets build per-chip images by default. `AFFINE_PER_CHIP_BOOTLOADER=OFF
 
 - Factory installation uses a board-stamped image from the release or from `python3 tools/provision.py bootloader_stm32g431.bin --board mai -o bootloader_stm32g431_mai.bin`.
 - An absent or corrupt board record leaves USB recovery available. Device info reports `UNPROVISIONED` and application installation and boot are disabled until a stamped image is installed.
-- Updaters carry the installed board record forward. Supported legacy images derive it from committed updater metadata and the existing boot vectors. The CH32V203 bootloader and updater support both USB controllers. Monica Lite R1 requires one ROM DFU migration. H503 Keychip uses the signed production factory image.
-- Install updater and test-app BINs through the normal application path. `--board-id 0xffffffff` selects wildcard board binding on provisioned devices. Older firmware uses the detected board ID. The target, flash layout and signing checks still apply.
-- The bootloader limits are 24 KiB for STM32, AT32 and CH32, and 28 KiB for RP2350. CI warns when less than 1 KiB remains.
+- Updaters carry the installed board record forward. Supported legacy images derive the new record from committed updater metadata and the existing boot vectors. CH32V203 C8 uses one image for both USB controllers. F8 uses its own USBD image. Monica Lite R1 requires one ROM DFU migration. H503 Keychip uses the signed production factory image.
+- After migration, reinstall the application with the numeric IDs reported by the bootloader and regenerate any signed manifest. The bootloader stays available for the reinstall. The old rollback floor is discarded. The next successful install establishes the new floor from zero, so signed production installations lose the previous rollback protection during the transition.
+- Install updater and test-app BINs through the normal application path. A board ID ending in `FFFF`, such as `0x0001FFFF` on G431, binds those images to any provisioned board for that chip. The target, layout and signing checks still apply. Legacy firmware uses the board ID read from that device.
+- The bootloader limits are 24 KiB for STM32, AT32 and CH32, and 28 KiB for RP2350. The merged CH32 C8 image is capped at 23,500 bytes. CI enforces at least 1 KiB of boot-region headroom for CH32 and warns when other targets fall below that margin.
 
 `tools/release.sh` packages the generic and factory-stamped per-chip bootloaders and their updaters into `dist/release/`, along with the Lite R1 migration app. Test apps stay in CI. STM32 production variants remain available for installations that enforce signed updates. The script builds the ESP32-S3 factory agent, log-CDC agent and updater from the checkout. Activate ESP-IDF v6.1.1 for a local build. The release workflow uses the IDF container. The normal factory recipe and images are also available in `esp32s3_factory.zip`.
 

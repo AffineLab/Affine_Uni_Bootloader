@@ -131,10 +131,13 @@ package_updaters() {
         esac
         cp "$file" "$DIST_DIR/"
     done
-    for dir in "$per_chip"/{stm32f072,stm32g431,stm32h503,at32f405,ch32v203,rp2350}; do
+    for dir in "$per_chip"/{stm32f072,stm32g431,stm32h503,at32f405,ch32v203,ch32v203-f8,rp2350}; do
         for file in "$dir"/*.{elf,map} "$dir"/blupdater/*.{elf,map}; do
             [ -f "$file" ] || continue
-            cp "$file" "$DIST_DIR/"
+            case "${dir##*/}/${file##*/}" in
+                ch32v203-f8/bootloader_ch32v203.*) cp "$file" "$DIST_DIR/bootloader_ch32v203_f8.${file##*.}" ;;
+                *) cp "$file" "$DIST_DIR/" ;;
+            esac
         done
     done
     if [ "${AFFINE_ESP32S3_DOCKER:-0}" = 1 ]; then

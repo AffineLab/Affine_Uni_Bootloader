@@ -1,5 +1,18 @@
 # STM32H503 bootloader updater
 
+## Migration to numeric IDs
+
+Target `2` uses board and layout `0x00020001` on Linnea and `0x00020002`
+on Keychip. Keychip still refuses application-based bootloader updates. Use
+its signed production factory image and reinstall a signed application.
+
+The bootloader refuses installed applications with legacy IDs and waits for
+a fresh install. Probe for the numeric IDs and reflash the application with
+those IDs. Regenerate any signed manifest. The security state under the old
+IDs is ignored. The next successful application install rebuilds it from a
+rollback floor of zero. Signed installations lose the previous rollback
+protection during this transition.
+
 ## Provisioned images
 
 Build `stm32h503_bl_updater` for Linnea. The record just after the vectors

@@ -19,6 +19,15 @@ CMake checks its files, version macros and (for Git checkouts) commit.
 `tools/fetch_at32_sdk.sh <build-directory>/at32-sdk` performs CI's shallow,
 SHA-pinned fetch. A supplied `AFFINE_AT32_SDK_DIR` is read without fetching.
 
+## Migration to numeric IDs
+
+The bootloader refuses installed applications with legacy IDs and waits for
+a fresh install. Probe for the numeric IDs and reflash the application with
+those IDs. Regenerate any signed manifest. The security state under the old
+IDs is ignored. The next successful application install rebuilds it from a
+rollback floor of zero. Signed installations lose the previous rollback
+protection during this transition.
+
 ## Hardware decisions and SDK evidence
 
 All paths below are relative to the pinned SDK. No reference manual was
@@ -54,9 +63,8 @@ parity on, still maps 102 KiB. `flash_ssb_status_get()` reads the setting.
 - Metadata: two independent 2 KiB sectors at `0x0803F000` and `0x0803F800`.
 - Boot request: word `0x424F4F54` at `0x20019700` (SRAM end minus `0x100`);
   the linker reserves the last `0x100` bytes from the bootloader's RAM.
-- Target `A405` = `0x41343035`; layout `A40A` = `0x41343041`.
-- **Proposals requiring owner confirmation:** board `A40R` = `0x41343052`,
-  revision 1; USB VID:PID `AFF1:52B3`. Both USB builds share these identities.
+- Target `4` uses board and layout `0x00040001`, board revision 1, and USB
+  VID:PID `AFF1:52BF`. OTGFS1 and OTGHS share these identities.
 
 The adapter uses the SDK's device stack and CDC endpoint definitions with
 Affine-authored descriptors and CDC callbacks. RX is packet-based with OUT
@@ -67,14 +75,15 @@ size. Control requests are bounded before passing buffers to the SDK.
 
 Jump follows the G431 sequence: mask interrupts, disconnect/reset USB and
 ACC, reset clocks, stop SysTick, disable/clear NVIC interrupts, set VTOR,
-then call `boot_jump_with_stack()`. There is no boot guard or updater.
+then call `boot_jump_with_stack()`. The board uses its ROM loader for recovery
+if the bootloader entry is interrupted.
 
 ## Board test checklist (not performed)
 
 1. Confirm the part is an AT32F405 xC, supplies and USB wiring match the SDK, and the HS build has a 12 MHz HEXT oscillator
    and the required OTGHS_R connection. Keep SWD/recovery access available.
 2. Flash only the selected bootloader at `0x08000000`. With no committed
-   application, verify CDC enumeration as `AFF1:52B3`; inspect FS/HS speed
+   application, verify CDC enumeration as `AFF1:52BF`. Inspect FS/HS speed
    and endpoint sizes, including an FS host/hub with the HS build.
 3. Run `py tools/boot_test.py COMx probe`, then `diag`. Confirm target,
    board, layout, 4-byte programming, 2 KiB erase units and metadata addresses.
