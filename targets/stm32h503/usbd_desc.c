@@ -1,10 +1,11 @@
+#include "boot_target_ids.h"
 #include "usbd_core.h"
 #include "usbd_desc.h"
 #include "usbd_conf.h"
 #include "usbd_ctlreq.h"
 
-#define USBD_VID                      0xAFF1U
-#define USBD_PID                      0x52B1U
+#define USBD_VID                      BOOT_USB_VID
+#define USBD_PID                      BOOT_USB_PID_FOR(STM32H503)
 #define USBD_LANGID_STRING            1033U
 #define USBD_MANUFACTURER_STRING      "AffineLab"
 #define USBD_PRODUCT_STRING           "Affine Uni Bootloader"

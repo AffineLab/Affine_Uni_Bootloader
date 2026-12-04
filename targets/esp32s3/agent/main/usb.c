@@ -1,5 +1,6 @@
 #include "platform.h"
 #include "boot_platform.h"
+#include "boot_target_ids.h"
 
 #include <inttypes.h>
 #include <string.h>
@@ -52,9 +53,14 @@ esp_err_t affine_usb_init(void)
 {
     rx = xStreamBufferCreateStatic(sizeof(rx_storage), 1, rx_storage, &rx_control);
     if (!rx) return ESP_ERR_NO_MEM;
-    /* 3.0.1's default descriptors use the Kconfig VID/PID/strings, one CDC
-     * interface, and a twelve-hex-digit serial derived from ESP_MAC_BASE. */
-    const tinyusb_config_t cfg = TINYUSB_DEFAULT_CONFIG();
+    /* Preserve the pinned TinyUSB device defaults and its generated strings. */
+    extern const tusb_desc_device_t descriptor_dev_default;
+    static tusb_desc_device_t descriptor;
+    descriptor = descriptor_dev_default;
+    descriptor.idVendor = BOOT_USB_VID;
+    descriptor.idProduct = BOOT_USB_PID_FOR(ESP32S3);
+    tinyusb_config_t cfg = TINYUSB_DEFAULT_CONFIG();
+    cfg.descriptor.device = &descriptor;
     esp_err_t err = tinyusb_driver_install(&cfg);
     if (err != ESP_OK) return err;
     const tinyusb_config_cdcacm_t cdc = {

@@ -227,7 +227,7 @@ int main(void)
     descriptor_test(boot_usb_descriptors.get_device_other_speed(), 64U, 7U);
     const usbd_desc_t *device = boot_usb_descriptors.get_device_descriptor();
     assert(device->descriptor[8] == 0xF1 && device->descriptor[9] == 0xAF);
-    assert(device->descriptor[10] == 0xB3 && device->descriptor[11] == 0x52);
+    assert(device->descriptor[10] == 0xBF && device->descriptor[11] == 0x52);
     test_speed(USB_FULL_SPEED, 64U);
     test_speed(USB_HIGH_SPEED, 512U);
     test_control();

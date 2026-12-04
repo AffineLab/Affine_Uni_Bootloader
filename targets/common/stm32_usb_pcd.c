@@ -1,3 +1,4 @@
+#include "boot_target_ids.h"
 #include "main.h"
 #include "usb.h"
 #include "boot_platform.h"
@@ -7,19 +8,19 @@
    access widths and endpoint register layouts. */
 #if defined(STM32H503xx)
 #define PCD hpcd_USB_DRD_FS
-#define PID 0x52B1U
+#define PID BOOT_USB_PID_FOR(STM32H503)
 #define USB_RX boot_stm32h503_usb_receive_isr
 #define NOTE_RX boot_stm32h503_usb_diag_note_rx
 #define NOTE_TX boot_stm32h503_usb_diag_note_tx_complete
 #elif defined(STM32G431xx)
 #define PCD hpcd_USB_FS
-#define PID 0x52B0U
+#define PID BOOT_USB_PID_FOR(STM32G431)
 #define USB_RX boot_stm32g431_usb_receive_isr
 #define NOTE_RX boot_stm32g431_usb_diag_note_rx
 #define NOTE_TX boot_stm32g431_usb_diag_note_tx_complete
 #else
 #define PCD hpcd_USB_FS
-#define PID 0x52B2U
+#define PID BOOT_USB_PID_FOR(STM32F072)
 #define NOTE_RX boot_stm32f072_usb_diag_note_rx
 #define NOTE_TX boot_stm32f072_usb_diag_note_tx_complete
 #endif
