@@ -12,7 +12,8 @@ cmake -S . -B build-a405 -G Ninja \
 ninja -C build-a405 bootloader_at32f405
 ```
 
-Use a separate build directory with `AFFINE_BOOT_AT32_USB=otghs` for the
+For legacy fixtures, set `AFFINE_PER_CHIP_BOOTLOADER=OFF` and use a separate
+build directory with `AFFINE_BOOT_AT32_USB=otghs` for the
 on-chip HS PHY. The SDK remains outside the repository and is not modified.
 CMake checks its files, version macros and (for Git checkouts) commit.
 `tools/fetch_at32_sdk.sh <build-directory>/at32-sdk` performs CI's shallow,
@@ -191,3 +192,20 @@ bootloader and available BOOT0 recovery:
    normal update and application installation.
 6. With an already-running watchdog, repeat normal and interrupted/error cases.
    Successful runs must return to USB; failure halts must keep feeding it.
+
+## Provisioned AT32F405 images
+
+Build `at32f405_bl_updater` for the default per-chip image. The record at
+`0x080001E0` immediately follows the vectors and selects OTGFS1 with HICK or
+OTGHS with the 12 MHz crystal and on-chip PHY. Factory profiles are `otgfs1`
+and `otghs`. With an absent or rejected record, the loader enables both USB
+cores on the common PLLU clock if the supported HEXT source becomes ready.
+The two ports have independent decoders and reply queues. If the SDK's
+bounded readiness check times out, only OTGFS1 runs on HICK. Readiness
+does not measure crystal frequency. OTGHS recovery requires the supported
+12 MHz source, and this path still needs hardware validation.
+
+Legacy migration detects the controller from the two IRQ vectors. A power
+cut after erasing the entry sector and before rewriting it loses both the
+entry and its record. Recover with BOOT0 and the Artery ROM loader using the
+stamped factory BIN for the actual controller. The OTP reader is disabled.

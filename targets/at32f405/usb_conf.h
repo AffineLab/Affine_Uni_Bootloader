@@ -3,12 +3,21 @@
 
 #include "at32f402_405.h"
 #include <stddef.h>
+#include <stdbool.h>
 #define USE_OTG_DEVICE_MODE
 /* Device-only bootloader: no VBUS or ID GPIO is required. */
 #define USB_VBUS_IGNORE
 #define USB_EPT_MAX_NUM 8
 
-#if AFFINE_AT32_USB_HS
+#if defined(AFFINE_PER_CHIP_BOARD)
+#define USB_OTG_FS
+#define USB_OTG_HS
+bool boot_at32_usb_is_hs(void);
+#define BOOT_USB_ID (boot_at32_usb_is_hs() ? USB_OTG2_ID : USB_OTG1_ID)
+#define BOOT_USB_SPEED (boot_at32_usb_is_hs() ? USB_HIGH_SPEED_CORE_ID : USB_FULL_SPEED_CORE_ID)
+#define BOOT_USB_CLOCK (boot_at32_usb_is_hs() ? CRM_OTGHS_PERIPH_CLOCK : CRM_OTGFS1_PERIPH_CLOCK)
+#define BOOT_USB_IRQ (boot_at32_usb_is_hs() ? OTGHS_IRQn : OTGFS1_IRQn)
+#elif AFFINE_AT32_USB_HS
 #define USB_OTG_HS
 #define BOOT_USB_ID USB_OTG2_ID
 #define BOOT_USB_SPEED USB_HIGH_SPEED_CORE_ID
