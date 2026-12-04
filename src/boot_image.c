@@ -164,7 +164,11 @@ bool boot_metadata_is_valid(const boot_target_config_t *cfg, const boot_metadata
         return false;
     }
 
-    if (metadata->board_id != cfg->board_id)
+    if (metadata->board_id != cfg->board_id
+#if defined(AFFINE_PER_CHIP_BOARD)
+        && metadata->board_id != UINT32_MAX
+#endif
+       )
     {
         return false;
     }

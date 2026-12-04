@@ -13,6 +13,11 @@
 #include "bootloader.h"
 #include "boot_platform.h"
 #include "boot_security.h"
+#if defined(AFFINE_PER_CHIP_BOARD)
+#include "boot_board_record.h"
+static bool configured = true;
+bool boot_board_configured(void) { return configured; }
+#endif
 
 #define FLASH_BASE 0x08000000UL
 #define FLASH_SIZE 0x20000UL
@@ -148,7 +153,7 @@ static uint32_t last_status(void) { return ((boot_status_response_t *)g_rsp)->st
 
 static void begin(const boot_manifest_t *m, uint32_t image_len, uint32_t crc, uint32_t flags, uint32_t sv)
 {
-    boot_begin_request_t b = {g_cfg.target_id, g_cfg.board_id, g_cfg.flash_layout_id, image_len, crc,
+    boot_begin_request_t b = {g_cfg.target_id, m ? m->board_id : g_cfg.board_id, g_cfg.flash_layout_id, image_len, crc,
                               m ? m->firmware_version : 1U, m ? m->flags : flags, m ? m->security_version : sv,
                               m ? m->min_source_version : 0U};
     xsend(BOOT_OP_BEGIN, &b, sizeof(b));
@@ -344,6 +349,45 @@ int main(int argc, char **argv)
     bootloader_try_boot_app(&g_ctx);
     CHECK(g_jumps == 1);
     printf("T1 unsigned flow done\n");
+
+#if defined(AFFINE_PER_CHIP_BOARD)
+    configured = false;
+    reset_ctx(false);
+    xsend(BOOT_OP_GET_DEVICE_INFO, NULL, 0);
+    const boot_device_info_response_t *info = (const boot_device_info_response_t *)g_rsp;
+    CHECK((info->capabilities & BOOT_BOARD_UNPROVISIONED_CAP) != 0U);
+    g_jumps = g_erase_calls = g_data_writes = 0;
+    bootloader_try_boot_app(&g_ctx);
+    const uint16_t blocked[] = {BOOT_OP_BEGIN, BOOT_OP_SET_MANIFEST, BOOT_OP_DATA, BOOT_OP_COMMIT,
+                                BOOT_OP_CLEAR_METADATA, BOOT_OP_BOOT_APP};
+    for (size_t i = 0; i < sizeof(blocked) / sizeof(*blocked); ++i)
+    {
+        xsend(blocked[i], NULL, 0);
+        CHECK(last_error() == BOOT_ERR_BAD_TARGET);
+    }
+    CHECK(g_jumps == 0 && g_erase_calls == 0 && g_data_writes == 0);
+    configured = true;
+    reset_ctx(false);
+    boot_manifest_t wildcard;
+    memcpy(&wildcard, load("wildcard.manifest", &mlen), sizeof(wildcard));
+    begin(&wildcard, img_len, crc, 0, 0);
+    CHECK(last_error() == 0 && g_erase_calls == 0);
+    boot_manifest_t forged = wildcard;
+    forged.signature[0] ^= 1;
+    xsend(BOOT_OP_SET_MANIFEST, &forged, sizeof(forged));
+    CHECK(last_error() == BOOT_ERR_SIGNATURE && g_erase_calls == 0);
+    xsend(BOOT_OP_SET_MANIFEST, &wildcard, sizeof(wildcard));
+    CHECK(last_error() == 0);
+    CHECK(send_data(img, img_len) == 0);
+    commit(img_len, crc);
+    CHECK(last_error() == 0 && last_status() == BOOT_STATUS_COMMITTED);
+    CHECK(((boot_metadata_t *)(uintptr_t)copy_addr(0))->board_id == BOOT_BOARD_ANY);
+    reset_ctx(false);
+    bootloader_try_boot_app(&g_ctx);
+    CHECK(g_jumps == 1);
+    printf(g_failures ? "%d FAILURE(S)\n" : "ALL PASS\n", g_failures);
+    return g_failures ? 1 : 0;
+#endif
 
     /* --- T2: boot request latched at init, survives host traffic --- */
     reset_ctx(true);

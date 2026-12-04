@@ -5,6 +5,9 @@
 #include "boot_platform.h"
 #include "boot_policy.h"
 #include "boot_security.h"
+#if defined(AFFINE_PER_CHIP_BOARD)
+#include "boot_board_record.h"
+#endif
 
 #define BOOT_DEFERRED_ACTION_DELAY_MS 100U
 /* Longest quiet gap inside one frame. Well above the gaps of a frame sent in
@@ -80,7 +83,11 @@ static void bootloader_prepare_metadata(bootloader_t *ctx, boot_metadata_t *meta
     metadata->magic = BOOT_METADATA_MAGIC;
     metadata->format_version = BOOT_METADATA_FORMAT_VERSION;
     metadata->target_id = cfg->target_id;
+#if defined(AFFINE_PER_CHIP_BOARD)
+    metadata->board_id = ctx->metadata_shadow.board_id;
+#else
     metadata->board_id = cfg->board_id;
+#endif
     metadata->flash_layout_id = cfg->flash_layout_id;
     metadata->version = ctx->session.version;
     metadata->security_version = ctx->session.security_version;
@@ -152,8 +159,12 @@ static boot_error_t bootloader_erase_range(bootloader_t *ctx,
                                            uint32_t length,
                                            boot_operation_t operation)
 {
+#if defined(AFFINE_BOOT_FIXED_ERASE_SIZE)
+    const uint32_t erase_size = AFFINE_BOOT_FIXED_ERASE_SIZE;
+#else
     const boot_target_config_t *cfg = boot_platform_target();
     const uint32_t erase_size = cfg->erase_size;
+#endif
     uint32_t total_units;
     uint32_t erased_units = 0U;
     uint32_t offset = 0U;
@@ -469,7 +480,11 @@ static boot_error_t bootloader_begin_session(bootloader_t *ctx, const boot_begin
     sec_req.rollback_floor_version = rollback_floor_version;
 
     if ((req->target_id != cfg->target_id) ||
-        (req->board_id != cfg->board_id) ||
+        (req->board_id != cfg->board_id
+#if defined(AFFINE_PER_CHIP_BOARD)
+         && req->board_id != BOOT_BOARD_ANY
+#endif
+        ) ||
         (req->flash_layout_id != cfg->flash_layout_id))
     {
         return BOOT_ERR_BAD_TARGET;
@@ -505,6 +520,11 @@ static boot_error_t bootloader_begin_session(bootloader_t *ctx, const boot_begin
     ctx->status = BOOT_STATUS_RECEIVING;
     ctx->last_error = BOOT_ERR_NONE;
     memset(&ctx->metadata_shadow, 0, sizeof(ctx->metadata_shadow));
+
+#if defined(AFFINE_PER_CHIP_BOARD)
+    /* Store the signed board binding verbatim, including the wildcard. */
+    ctx->metadata_shadow.board_id = req->board_id;
+#endif
 
     /*
      * A signed session erases nothing until SET_MANIFEST has checked the
@@ -587,7 +607,11 @@ static boot_error_t bootloader_write_data(bootloader_t *ctx, const uint8_t *payl
         return BOOT_ERR_RANGE;
     }
 
+#if defined(AFFINE_BOOT_FIXED_WRITE_SIZE)
+    if ((prefix->data_len % AFFINE_BOOT_FIXED_WRITE_SIZE) != 0U)
+#else
     if ((prefix->data_len % cfg->write_size) != 0U)
+#endif
     {
         return BOOT_ERR_ALIGNMENT;
     }
@@ -708,9 +732,60 @@ static boot_error_t bootloader_commit_session(bootloader_t *ctx, const boot_comm
     return BOOT_ERR_NONE;
 }
 
+#if defined(AFFINE_BOOT_ESP32S3)
+#define frame_response(frame, payload, size) \
+    bootloader_send_response((frame)->header.opcode, (frame)->header.sequence, (payload), (size))
+#else
+static __attribute__((noinline)) void frame_response(const boot_decoded_frame_t *frame,
+                                                     const void *payload, uint32_t size)
+{
+    bootloader_send_response(frame->header.opcode, frame->header.sequence, payload, size);
+}
+#endif
+
 static void bootloader_handle_frame(bootloader_t *ctx, const boot_decoded_frame_t *frame)
 {
     boot_error_t err = BOOT_ERR_NONE;
+
+#if defined(AFFINE_PER_CHIP_BOARD)
+    if (!boot_board_configured())
+    {
+        switch (frame->header.opcode)
+        {
+        case BOOT_OP_BEGIN:
+        case BOOT_OP_SET_MANIFEST:
+        case BOOT_OP_DATA:
+        case BOOT_OP_COMMIT:
+        case BOOT_OP_CLEAR_METADATA:
+        case BOOT_OP_BOOT_APP:
+            err = BOOT_ERR_BAD_TARGET;
+            goto send_status;
+        default:
+            break;
+        }
+    }
+#endif
+
+#if !defined(AFFINE_BOOT_ESP32S3)
+    /* Only these opcodes have always required an exact payload length. */
+    static const uint16_t lengths[] = {
+        [BOOT_OP_GET_DEVICE_INFO] = 1U,
+        [BOOT_OP_BEGIN] = sizeof(boot_begin_request_t) + 1U,
+        [BOOT_OP_SET_MANIFEST] = sizeof(boot_manifest_t) + 1U,
+        [BOOT_OP_COMMIT] = sizeof(boot_commit_request_t) + 1U,
+        [BOOT_OP_GET_METADATA] = 1U,
+        [BOOT_OP_CLEAR_METADATA] = 1U,
+        [BOOT_OP_REBOOT] = 1U,
+        [BOOT_OP_VERIFY_IMAGE] = 1U,
+    };
+    const uint16_t opcode = frame->header.opcode;
+    if (opcode < sizeof(lengths) / sizeof(lengths[0]) && lengths[opcode] != 0U &&
+        frame->header.payload_len != lengths[opcode] - 1U)
+    {
+        err = BOOT_ERR_RANGE;
+        goto send_status;
+    }
+#endif
 
     switch ((boot_opcode_t)frame->header.opcode)
     {
@@ -726,7 +801,14 @@ static void bootloader_handle_frame(bootloader_t *ctx, const boot_decoded_frame_
             rsp.slot_size = cfg->app_size;
             rsp.max_chunk_size = cfg->max_chunk_size;
             rsp.capabilities = boot_security_capabilities();
-            bootloader_send_response(frame->header.opcode, frame->header.sequence, &rsp, sizeof(rsp));
+#if defined(AFFINE_PER_CHIP_BOARD)
+            rsp.capabilities |= BOOT_BOARD_RECORD_CAP;
+            if (!boot_board_configured())
+            {
+                rsp.capabilities |= BOOT_BOARD_UNPROVISIONED_CAP;
+            }
+#endif
+            frame_response(frame, &rsp, sizeof(rsp));
             return;
         }
 
@@ -735,11 +817,13 @@ static void bootloader_handle_frame(bootloader_t *ctx, const boot_decoded_frame_
             const boot_target_config_t *cfg = boot_platform_target();
             boot_device_info_response_t rsp;
 
+#if defined(AFFINE_BOOT_ESP32S3)
             if (frame->header.payload_len != 0U)
             {
                 err = BOOT_ERR_RANGE;
                 break;
             }
+#endif
 
             rsp.protocol_version = BOOT_PROTOCOL_VERSION;
             rsp.target_id = cfg->target_id;
@@ -755,11 +839,19 @@ static void bootloader_handle_frame(bootloader_t *ctx, const boot_decoded_frame_
             rsp.write_size = cfg->write_size;
             rsp.max_chunk_size = cfg->max_chunk_size;
             rsp.capabilities = boot_security_capabilities();
-            bootloader_send_response(frame->header.opcode, frame->header.sequence, &rsp, sizeof(rsp));
+#if defined(AFFINE_PER_CHIP_BOARD)
+            rsp.capabilities |= BOOT_BOARD_RECORD_CAP;
+            if (!boot_board_configured())
+            {
+                rsp.capabilities |= BOOT_BOARD_UNPROVISIONED_CAP;
+            }
+#endif
+            frame_response(frame, &rsp, sizeof(rsp));
             return;
         }
 
         case BOOT_OP_BEGIN:
+#if defined(AFFINE_BOOT_ESP32S3)
             if (frame->header.payload_len != sizeof(boot_begin_request_t))
             {
                 err = BOOT_ERR_RANGE;
@@ -768,9 +860,13 @@ static void bootloader_handle_frame(bootloader_t *ctx, const boot_decoded_frame_
             {
                 err = bootloader_begin_session(ctx, (const boot_begin_request_t *)frame->payload);
             }
+#else
+            err = bootloader_begin_session(ctx, (const boot_begin_request_t *)frame->payload);
+#endif
             break;
 
         case BOOT_OP_SET_MANIFEST:
+#if defined(AFFINE_BOOT_ESP32S3)
             if (frame->header.payload_len != sizeof(boot_manifest_t))
             {
                 err = BOOT_ERR_RANGE;
@@ -779,6 +875,9 @@ static void bootloader_handle_frame(bootloader_t *ctx, const boot_decoded_frame_
             {
                 err = bootloader_set_manifest(ctx, (const boot_manifest_t *)frame->payload);
             }
+#else
+            err = bootloader_set_manifest(ctx, (const boot_manifest_t *)frame->payload);
+#endif
             break;
 
         case BOOT_OP_DATA:
@@ -786,6 +885,7 @@ static void bootloader_handle_frame(bootloader_t *ctx, const boot_decoded_frame_
             break;
 
         case BOOT_OP_COMMIT:
+#if defined(AFFINE_BOOT_ESP32S3)
             if (frame->header.payload_len != sizeof(boot_commit_request_t))
             {
                 err = BOOT_ERR_RANGE;
@@ -794,6 +894,9 @@ static void bootloader_handle_frame(bootloader_t *ctx, const boot_decoded_frame_
             {
                 err = bootloader_commit_session(ctx, (const boot_commit_request_t *)frame->payload);
             }
+#else
+            err = bootloader_commit_session(ctx, (const boot_commit_request_t *)frame->payload);
+#endif
             break;
 
         case BOOT_OP_ABORT:
@@ -824,7 +927,7 @@ static void bootloader_handle_frame(bootloader_t *ctx, const boot_decoded_frame_
             rsp.last_decoded_opcode = ctx->last_decoded_opcode;
             rsp.last_decoded_sequence = ctx->last_decoded_sequence;
             rsp.last_decode_error = (uint32_t)ctx->last_decode_error;
-            bootloader_send_response(frame->header.opcode, frame->header.sequence, &rsp, sizeof(rsp));
+            frame_response(frame, &rsp, sizeof(rsp));
             return;
         }
 
@@ -832,18 +935,21 @@ static void bootloader_handle_frame(bootloader_t *ctx, const boot_decoded_frame_
         {
             boot_metadata_response_t rsp;
 
+#if defined(AFFINE_BOOT_ESP32S3)
             if (frame->header.payload_len != 0U)
             {
                 err = BOOT_ERR_RANGE;
                 break;
             }
+#endif
 
             bootloader_read_metadata(ctx, &rsp);
-            bootloader_send_response(frame->header.opcode, frame->header.sequence, &rsp, sizeof(rsp));
+            frame_response(frame, &rsp, sizeof(rsp));
             return;
         }
 
         case BOOT_OP_CLEAR_METADATA:
+#if defined(AFFINE_BOOT_ESP32S3)
             if (frame->header.payload_len != 0U)
             {
                 err = BOOT_ERR_RANGE;
@@ -852,14 +958,19 @@ static void bootloader_handle_frame(bootloader_t *ctx, const boot_decoded_frame_
             {
                 err = bootloader_clear_metadata(ctx);
             }
+#else
+            err = bootloader_clear_metadata(ctx);
+#endif
             break;
 
         case BOOT_OP_REBOOT:
+#if defined(AFFINE_BOOT_ESP32S3)
             if (frame->header.payload_len != 0U)
             {
                 err = BOOT_ERR_RANGE;
                 break;
             }
+#endif
             ctx->last_error = BOOT_ERR_NONE;
             bootloader_set_operation(ctx, BOOT_OPERATION_REBOOT, 1U, 1U);
             bootloader_send_status(ctx, frame->header.opcode, frame->header.sequence);
@@ -871,11 +982,13 @@ static void bootloader_handle_frame(bootloader_t *ctx, const boot_decoded_frame_
             boot_metadata_t metadata;
             boot_verify_image_response_t rsp;
 
+#if defined(AFFINE_BOOT_ESP32S3)
             if (frame->header.payload_len != 0U)
             {
                 err = BOOT_ERR_RANGE;
                 break;
             }
+#endif
 
             ctx->status = BOOT_STATUS_VERIFYING;
             if (boot_metadata_select_valid(boot_platform_target(), &metadata))
@@ -891,7 +1004,7 @@ static void bootloader_handle_frame(bootloader_t *ctx, const boot_decoded_frame_
 
             ctx->last_error = err;
             ctx->status = (err == BOOT_ERR_NONE) ? BOOT_STATUS_READY : BOOT_STATUS_ERROR;
-            bootloader_send_response(frame->header.opcode, frame->header.sequence, &rsp, sizeof(rsp));
+            frame_response(frame, &rsp, sizeof(rsp));
             return;
         }
 
@@ -919,6 +1032,9 @@ static void bootloader_handle_frame(bootloader_t *ctx, const boot_decoded_frame_
             break;
     }
 
+#if !defined(AFFINE_BOOT_ESP32S3)
+send_status:
+#endif
     ctx->last_error = err;
     if (err != BOOT_ERR_NONE)
     {
@@ -1083,6 +1199,13 @@ void bootloader_try_boot_app(bootloader_t *ctx)
 {
     boot_metadata_t metadata;
     boot_verify_image_response_t verify_rsp;
+
+#if defined(AFFINE_PER_CHIP_BOARD)
+    if (!boot_board_configured())
+    {
+        return;
+    }
+#endif
 
     if (ctx->boot_requested)
     {
