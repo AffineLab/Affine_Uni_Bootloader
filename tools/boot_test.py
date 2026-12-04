@@ -72,12 +72,17 @@ BOOT_FLAG_VERIFY_SIGNATURE = 1 << 0
 BOOT_FLAG_ENCRYPTED_IMAGE = 1 << 1
 BOOT_FLAG_ANTI_ROLLBACK = 1 << 2
 BOOT_DEV_AES128_KEY = bytes.fromhex("fbe7832d34ef7c5406de5f8329515ab9")
+BOOT_CAP_BOARD_RECORD = 1 << 30
+BOOT_CAP_UNPROVISIONED = 1 << 31
+BOARD_ANY = 0xffffffff
 
 BOOT_CAP_NAMES = {
     0: "VERIFY_SIGNATURE",
     1: "ENCRYPTED_STREAM",
     2: "ANTI_ROLLBACK",
     3: "UNSIGNED_UPDATES",
+    30: "BOARD_RECORD",
+    31: "UNPROVISIONED",
 }
 
 BOOT_FLAG_NAMES = {
@@ -1285,9 +1290,12 @@ def flash_image(
         _erase_size,
         info_write_size,
         info_max_chunk_size,
-        _capabilities,
+        capabilities,
     ) = parse_device_info_fields(device_info_payload)
     sequence += 1
+
+    if capabilities & BOOT_CAP_UNPROVISIONED:
+        raise RuntimeError("bootloader is unprovisioned; install a board-stamped bootloader image")
 
     if device_protocol_version != protocol_version:
         raise RuntimeError(
@@ -1309,7 +1317,7 @@ def flash_image(
             f"device info max chunk mismatch: hello={max_chunk_size}, "
             f"device-info={info_max_chunk_size}"
         )
-    if expected_board_id is not None and expected_board_id != board_id:
+    if expected_board_id not in (None, BOARD_ANY, board_id):
         raise RuntimeError(
             f"device board mismatch: expected=0x{expected_board_id:08X}, "
             f"device=0x{board_id:08X}"
@@ -1320,6 +1328,7 @@ def flash_image(
             f"device=0x{flash_layout_id:08X}"
         )
 
+    image_board_id = BOARD_ANY if expected_board_id == BOARD_ANY and capabilities & BOOT_CAP_BOARD_RECORD else board_id
     if write_align == 0:
         write_align = info_write_size or target_default_write_align(target_id)
     if begin_timeout <= 0:
@@ -1366,11 +1375,13 @@ def flash_image(
                 f"manifest target mismatch: manifest=0x{manifest_info['target_id']:08X}, "
                 f"device=0x{target_id:08X}"
             )
-        if manifest_info["board_id"] != board_id:
+        manifest_board = manifest_info["board_id"]
+        if manifest_board != board_id and not (manifest_board == BOARD_ANY and capabilities & BOOT_CAP_BOARD_RECORD):
             raise RuntimeError(
                 f"manifest board mismatch: manifest=0x{manifest_info['board_id']:08X}, "
                 f"device=0x{board_id:08X}"
             )
+        image_board_id = manifest_board
         if manifest_info["flash_layout_id"] != flash_layout_id:
             raise RuntimeError(
                 f"manifest flash layout mismatch: manifest=0x{manifest_info['flash_layout_id']:08X}, "
@@ -1403,7 +1414,7 @@ def flash_image(
     elif manifest_key is not None:
         manifest_payload = build_signed_manifest(
             target_id,
-            board_id,
+            image_board_id,
             flash_layout_id,
             image,
             image_crc,
@@ -1443,7 +1454,7 @@ def flash_image(
     begin_payload = struct.pack(
         "<9I",
         target_id,
-        board_id,
+        image_board_id,
         flash_layout_id,
         len(image),
         image_crc,
@@ -1714,7 +1725,8 @@ def main() -> int:
     parser.add_argument("--security-version", type=lambda value: int(value, 0), default=0, help="security version (SVN) driving anti-rollback; manifest v3")
     parser.add_argument("--min-source-version", type=lambda value: int(value, 0), default=0, help="minimum installed FEATURE version required before this image may apply (staged upgrade path); manifest v3")
     parser.add_argument("--target-id", type=lambda value: int(value, 0), help="target ID for offline manifest dry-run generation")
-    parser.add_argument("--board-id", type=lambda value: int(value, 0), help="expected or offline board ID")
+    parser.add_argument("--board-id", type=lambda value: int(value, 0),
+                        help="expected or offline board ID (0xffffffff uses wildcard on provisioned bootloaders)")
     parser.add_argument("--flash-layout-id", type=lambda value: int(value, 0), help="expected or offline flash layout ID")
     parser.add_argument("--flags", type=lambda value: int(value, 0), default=0, help="security flags for BEGIN")
     parser.add_argument("--manifest", type=pathlib.Path, help="prebuilt signed manifest to send before DATA")
