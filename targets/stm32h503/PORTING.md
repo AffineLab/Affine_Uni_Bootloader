@@ -1,5 +1,23 @@
 # STM32H503 bootloader updater
 
+## Provisioned images
+
+Build `stm32h503_bl_updater` for Linnea. The record just after the vectors
+at `0x08000260` selects the 88 KiB Linnea or 40 KiB Keychip app slot. Both
+layouts share the app start and metadata location. The default-key image
+supports Linnea only. Keychip factory provisioning requires the production
+image with its reviewed keys. That image requires signed updates and
+anti-rollback for signed applications, including on the Keychip layout.
+The updater refuses an installed Keychip layout before erase because it
+cannot verify that its capsule preserves the installed trust root.
+
+The updater publishes entry last. A power cut after erasing the entry
+sector and before rewriting it loses the record together with the entry.
+Recover with BOOT0 and the ST system loader using the stamped factory BIN
+for the board and its policy. OTP reads have no configured record source on H503.
+
+## Legacy migration fixtures
+
 `stm32h503_bl_updater.bin` is an application for the default Linnea layout.
 `stm32h503_bl_updater_keychip.bin` uses the Keychip board/layout IDs and its
 40 KiB app slot. Both replace the 24 KiB boot region through the existing
@@ -8,7 +26,7 @@ application-update path; no protocol command or bootloader binary is changed.
 ```sh
 cmake -S . -B build-h503 -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/arm-none-eabi-gcc.cmake \
-  -DAFFINE_BUILD_STM32H503=ON
+  -DAFFINE_BUILD_STM32H503=ON -DAFFINE_PER_CHIP_BOOTLOADER=OFF
 cmake --build build-h503 --target stm32h503_bl_updater
 python tools/check_stm32h503_updater.py build-h503 linnea
 ```

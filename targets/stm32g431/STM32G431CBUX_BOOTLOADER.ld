@@ -36,6 +36,9 @@ SECTIONS
   ASSERT(SIZEOF(.isr_vector) == 0x1D8, "guard record is expected right behind the vector table")
   ASSERT(_guard_end <= ORIGIN(FLASH) + 0x800, "boot guard does not fit into the first flash page")
 
+  .board_record ALIGN(8) : { KEEP(*(.board_record)) } > FLASH
+  ASSERT(ADDR(.board_record) + SIZEOF(.board_record) <= ORIGIN(FLASH) + 0x800, "board record outside guard page")
+
   .text :
   {
     . = ALIGN(4);

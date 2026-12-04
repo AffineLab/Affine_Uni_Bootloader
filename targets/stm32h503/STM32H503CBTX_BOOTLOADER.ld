@@ -20,6 +20,10 @@ SECTIONS
     . = ALIGN(4);
   } >FLASH
 
+  .board_record ALIGN(16) : { KEEP(*(.board_record)) } > FLASH
+  .board_policy : { KEEP(*(.board_policy)) } > FLASH
+  ASSERT(ADDR(.board_record) + SIZEOF(.board_record) <= ORIGIN(FLASH) + 0x2000, "board record outside entry sector")
+
   .text :
   {
     . = ALIGN(4);

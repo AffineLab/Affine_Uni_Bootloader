@@ -1,9 +1,10 @@
 #include "main.h"
+#include "boot_board_record.h"
 
 #include <string.h>
 
 #include "bootloader.h"
-#include "usb_device.h"
+#include "targets/common/stm32_usb_pma.h"
 
 #define BOOT_USB_RX_FIFO_SIZE  1024U
 #define BOOT_USB_DRAIN_CHUNK    64U
@@ -117,6 +118,10 @@ void Error_Handler(void)
 
 int main(void)
 {
+#if defined(AFFINE_PER_CHIP_BOARD)
+    boot_board_init();
+#endif
+
     uint32_t boot_wait_start_ms;
 
     memset((void *)g_usb_rx_fifo, 0, sizeof(g_usb_rx_fifo));

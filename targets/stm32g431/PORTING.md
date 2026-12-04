@@ -8,6 +8,7 @@ Build `g431_bl_updater` explicitly in a build configured with
 interval. See `targets/stm32g431/board_config.h:7-25`.
 
 The default capsule carries the stamped bootloader from the same build.
+In legacy fixture builds (`AFFINE_PER_CHIP_BOOTLOADER=OFF`),
 `AFFINE_G431_BL_UPDATER_IMAGE` selects another stamped BIN.
 `AFFINE_G431_UPDATER_CURRENT_BIN` optionally pins the exact old image.
 Supply `AFFINE_G431_UPDATER_CURRENT_ELF` to check that pair against its
@@ -52,3 +53,12 @@ interrupts disabled and services the watchdog.
 
 The cache and ECC behavior during interrupted doubleword programming,
 same-bank flash stalls, watchdog margin and reset-to-USB need a board test.
+
+## Provisioned G431 images
+
+Provision the default per-chip factory BIN with
+`--board mai`. The record immediately follows the aligned guard and is covered by its
+stamp. Provisioning and the updater recompute the stamp before writing the
+first page. The updater still writes the guard first, preserves the settings
+page and uses BOOT0 for recovery if the guard page itself is incomplete.
+The OTP record reader is disabled on G431.
