@@ -35,38 +35,9 @@ permissions:
   contents: write
 
 jobs:
-  esp32s3:
-    runs-on: ubuntu-24.04
-    container: espressif/idf:v6.1.1
-    permissions:
-      contents: read
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
-      - name: Build ESP32-S3 release images
-        shell: bash
-        run: bash tools/ci_esp32s3.sh --build-only
-      - uses: actions/upload-artifact@v6
-        with:
-          name: esp32s3-release-input
-          if-no-files-found: error
-          path: |
-            build-ci/esp32s3/agent/bootloader/bootloader.bin
-            build-ci/esp32s3/agent/partition_table/partition-table.bin
-            build-ci/esp32s3/agent/ota_data_initial.bin
-            build-ci/esp32s3/agent/affine_esp32s3_agent.bin
-            build-ci/esp32s3/agent/flasher_args.json
-            build-ci/esp32s3/blupdater/affine_esp32s3_bl_updater.bin
-            build-ci/esp32s3/blupdater/affine_esp32s3_bl_updater.elf
-            build-ci/esp32s3/blupdater/affine_esp32s3_bl_updater.map
-            build-ci/esp32s3/blupdater/config/sdkconfig.h
-
   release:
-    needs: esp32s3
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 50
 
     steps:
       - name: Check out repository
@@ -118,11 +89,6 @@ jobs:
           tar -xzf "$archive"
           echo "$PWD/xpack-riscv-none-elf-gcc-${version}/bin" >> "$GITHUB_PATH"
 
-      - uses: actions/download-artifact@v6
-        with:
-          name: esp32s3-release-input
-          path: build-release-esp32s3
-
       - name: Prepare production release keys
         env:
           RELEASE_PUBLIC_KEY_PEM: ${{ secrets.AFFINE_BOOT_RELEASE_PUBLIC_KEY_PEM }}
@@ -146,7 +112,7 @@ jobs:
       - name: Build release artifacts
         env:
           AFFINE_RELEASE_PRODUCTION_REQUIRE_ANTI_ROLLBACK: ${{ inputs.require_anti_rollback || 'false' }}
-          AFFINE_ESP32S3_BUILD_ROOT: ${{ github.workspace }}/build-release-esp32s3
+          AFFINE_ESP32S3_DOCKER: "1"
         run: bash tools/release.sh
 
       - name: Upload release artifacts

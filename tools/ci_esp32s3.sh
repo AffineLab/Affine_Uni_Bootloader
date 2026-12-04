@@ -44,12 +44,13 @@ if grep -q 'CONFIG_AFFINE_AGENT_LOG_CDC 1' "$B/agent/config/sdkconfig.h"; then
 fi
 check_partition_size "$agent" 1048576 affine_esp32s3_agent.bin
 check_partition_size "$updater" 4194304 affine_esp32s3_bl_updater.bin
-if [ "$build_only" = 1 ]; then exit 0; fi
-
-build_project test_app test_app build size
 build_project agent agent-logcdc \
     -D "SDKCONFIG_DEFAULTS=$T/sdkconfig.defaults;$T/agent/sdkconfig.defaults;$T/agent/sdkconfig.logcdc" build
 grep -q '^CONFIG_AFFINE_AGENT_LOG_CDC=y' "$B/agent-logcdc/sdkconfig"
+check_partition_size "$B/agent-logcdc/affine_esp32s3_agent.bin" 1048576 affine_esp32s3_agent_logcdc.bin
+if [ "$build_only" = 1 ]; then exit 0; fi
+
+build_project test_app test_app build size
 build_project test_app test-app-crash \
     -D "SDKCONFIG_DEFAULTS=$T/sdkconfig.defaults;$T/test_app/sdkconfig.crash" build
 grep -q '^CONFIG_AFFINE_TEST_CRASH=y' "$B/test-app-crash/sdkconfig"

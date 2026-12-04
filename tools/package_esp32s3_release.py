@@ -30,6 +30,7 @@ def main():
     for suffix in ("bin", "elf", "map"):
         name = f"affine_esp32s3_bl_updater.{suffix}"
         shutil.copyfile(build / "blupdater" / name, dist / name)
+    shutil.copyfile(build / "agent-logcdc/affine_esp32s3_agent.bin", dist / "affine_esp32s3_agent_logcdc.bin")
 
 
 if __name__ == "__main__":

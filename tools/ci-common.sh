@@ -1,5 +1,11 @@
 # Shared by CI and release after changing to the repository root.
 
+check_f072_size() {
+    local stem="$1"
+    check_size STM32F072 "${stem}.bin" 24576 24576
+    python3 tools/check_f072_size.py "${stem}.elf"
+}
+
 check_size() {
     local label="$1" path="$2"
     local limit="${3:-${BOOTLOADER_SIZE_LIMIT}}" warn="${4:-${BOOTLOADER_SIZE_WARN}}"

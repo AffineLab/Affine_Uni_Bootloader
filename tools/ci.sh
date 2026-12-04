@@ -5,8 +5,8 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT_DIR}"
 
 BUILD_ROOT="${BUILD_ROOT:-build-ci}"
-BOOTLOADER_SIZE_LIMIT="${BOOTLOADER_SIZE_LIMIT:-24576}"
-BOOTLOADER_SIZE_WARN="${BOOTLOADER_SIZE_WARN:-22528}"
+BOOTLOADER_SIZE_LIMIT=24576
+BOOTLOADER_SIZE_WARN=23552
 case "${1:-}" in
     "") build_only=0 ;;
     --build-only) build_only=1 ;;
@@ -14,6 +14,7 @@ case "${1:-}" in
 esac
 
 source tools/ci-common.sh
+legacy=(-DAFFINE_PER_CHIP_BOOTLOADER=OFF)
 
 cmake_arm_build() {
     local build_dir="$1" target="$2"
@@ -81,13 +82,14 @@ if [ "${build_only}" = 0 ]; then
     run_manifest_smoke
 fi
 
-cmake_arm_build "${BUILD_ROOT}/stm32f072" bootloader_stm32f072 -DAFFINE_BUILD_STM32F072=ON
+if [ "${build_only}" = 0 ]; then
+cmake_arm_build "${BUILD_ROOT}/stm32f072" bootloader_stm32f072 "${legacy[@]}" -DAFFINE_BUILD_STM32F072=ON
 for transport in uart dual; do
     cmake_arm_build "${BUILD_ROOT}/stm32f072-${transport}" bootloader_stm32f072 \
-        -DAFFINE_BUILD_STM32F072=ON "-DAFFINE_BOOT_TRANSPORT=${transport}"
+        "${legacy[@]}" -DAFFINE_BUILD_STM32F072=ON "-DAFFINE_BOOT_TRANSPORT=${transport}"
 done
 
-cmake_arm_build "${BUILD_ROOT}/stm32g431" bootloader_stm32g431 -DAFFINE_BUILD_STM32G431=ON
+cmake_arm_build "${BUILD_ROOT}/stm32g431" bootloader_stm32g431 "${legacy[@]}" -DAFFINE_BUILD_STM32G431=ON
 # The updater embeds the stamped, guarded bootloader built above and refuses
 # an unstamped one, so building it also checks the stamping.
 ninja -C "${BUILD_ROOT}/stm32g431" g431_bl_updater
@@ -100,7 +102,7 @@ for transport in usb uart dual; do
     lite_dir="${BUILD_ROOT}/stm32f072-monica-lite-r1-${transport}"
     cmake -S . -B "${lite_dir}" -G Ninja \
         -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/arm-none-eabi-gcc.cmake \
-        -DAFFINE_BUILD_STM32F072=ON -DAFFINE_BOOT_F072_BOARD=monica_lite_r1 \
+        "${legacy[@]}" -DAFFINE_BUILD_STM32F072=ON -DAFFINE_BOOT_F072_BOARD=monica_lite_r1 \
         "-DAFFINE_BOOT_TRANSPORT=${transport}"
     for board in monica monica_lite_r1; do
         dir="${monica_dir}"
@@ -113,7 +115,7 @@ for transport in usb uart dual; do
     done
 done
 
-cmake_arm_build "${BUILD_ROOT}/stm32h503" bootloader_stm32h503 -DAFFINE_BUILD_STM32H503=ON
+cmake_arm_build "${BUILD_ROOT}/stm32h503" bootloader_stm32h503 "${legacy[@]}" -DAFFINE_BUILD_STM32H503=ON
 
 check_size STM32F072 "${BUILD_ROOT}/stm32f072/bootloader_stm32f072.bin"
 check_size STM32F072-UART "${BUILD_ROOT}/stm32f072-uart/bootloader_stm32f072.bin"
@@ -126,7 +128,7 @@ python3 tools/check_stm32h503_updater.py "${BUILD_ROOT}/stm32h503" linnea
 
 cmake -S . -B "${BUILD_ROOT}/stm32h503-keychip" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/arm-none-eabi-gcc.cmake \
-    -DAFFINE_BUILD_STM32H503=ON -DAFFINE_BOOT_STM32H503_KEYCHIP_LAYOUT=ON
+    "${legacy[@]}" -DAFFINE_BUILD_STM32H503=ON -DAFFINE_BOOT_STM32H503_KEYCHIP_LAYOUT=ON
 ninja -C "${BUILD_ROOT}/stm32h503-keychip" stm32h503_bl_updater_keychip
 check_size H503-Keychip "${BUILD_ROOT}/stm32h503-keychip/bootloader_stm32h503.bin"
 check_size H503-Keychip-updater "${BUILD_ROOT}/stm32h503-keychip/stm32h503_bl_updater_keychip.bin" 40960 38912
@@ -135,7 +137,7 @@ python3 tools/check_stm32h503_updater.py "${BUILD_ROOT}/stm32h503-keychip" keych
 for usb in otgfs1 otghs; do
     cmake -S . -B "${BUILD_ROOT}/at32f405-${usb}" -G Ninja \
         -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/arm-none-eabi-gcc.cmake \
-        -DAFFINE_BUILD_AT32F405=ON "-DAFFINE_BOOT_AT32_USB=${usb}" \
+        "${legacy[@]}" -DAFFINE_BUILD_AT32F405=ON "-DAFFINE_BOOT_AT32_USB=${usb}" \
         "-DAFFINE_AT32_SDK_DIR=${AFFINE_AT32_SDK_DIR}"
     ninja -C "${BUILD_ROOT}/at32f405-${usb}" bootloader_at32f405
     check_size "AT32F405-${usb}" "${BUILD_ROOT}/at32f405-${usb}/bootloader_at32f405.bin"
@@ -147,10 +149,10 @@ done
 for usb in usbd usbfs; do
     cmake -S . -B "${BUILD_ROOT}/ch32v203-${usb}" -G Ninja \
         -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/riscv-none-elf-gcc.cmake \
-        -DAFFINE_BUILD_CH32V203=ON "-DAFFINE_BOOT_CH32_USB=${usb}" \
+        "${legacy[@]}" -DAFFINE_BUILD_CH32V203=ON "-DAFFINE_BOOT_CH32_USB=${usb}" \
         "-DAFFINE_CH32_SDK_DIR=${AFFINE_CH32_SDK_DIR}"
     ninja -C "${BUILD_ROOT}/ch32v203-${usb}" bootloader_ch32v203
-    check_size "CH32V203-${usb}" "${BUILD_ROOT}/ch32v203-${usb}/bootloader_ch32v203.bin" 24576 22528
+    check_size "CH32V203-${usb}" "${BUILD_ROOT}/ch32v203-${usb}/bootloader_ch32v203.bin"
     python3 tools/check_ch32.py "${BUILD_ROOT}/ch32v203-${usb}"
     ninja -C "${BUILD_ROOT}/ch32v203-${usb}" "ch32v203_bl_updater_${usb}"
     check_size "CH32V203-updater-${usb}" "${BUILD_ROOT}/ch32v203-${usb}/ch32v203_bl_updater_${usb}.bin" 32768 31744
@@ -160,7 +162,7 @@ done
 # 28 KiB: the last sector of the 32 KiB boot region holds the E10 UF2 block.
 for board in pico2 rp2354; do
     cmake -S targets/rp2350 -B "${BUILD_ROOT}/rp2350-${board}" -G Ninja \
-        -DCMAKE_BUILD_TYPE=MinSizeRel "-DAFFINE_RP2350_BOARD=${board}" \
+        "${legacy[@]}" -DCMAKE_BUILD_TYPE=MinSizeRel "-DAFFINE_RP2350_BOARD=${board}" \
         "-DPICO_SDK_PATH=${PICO_SDK_PATH}" "-Dpicotool_DIR=${picotool_DIR}"
     cmake --build "${BUILD_ROOT}/rp2350-${board}"
     check_size "RP2350-${board}" "${BUILD_ROOT}/rp2350-${board}/bootloader_rp2350.bin" 28672 27648
@@ -168,6 +170,9 @@ for board in pico2 rp2354; do
     cmake --build "${BUILD_ROOT}/rp2350-${board}" --target "rp2350_bl_updater_${board}"
     python3 tools/check_rp2350_updater.py "${BUILD_ROOT}/rp2350-${board}" "${board}"
 done
+fi
+
+source tools/ci-per-chip.sh
 
 # Core/dual transport plus AT32/RP2350/CH32 adapters; all hardware interfaces are faked.
 if [ "${build_only}" = 0 ]; then

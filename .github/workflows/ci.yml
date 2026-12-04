@@ -40,6 +40,7 @@ jobs:
           path: |
             build-ci/esp32s3/agent/affine_esp32s3_agent.elf
             build-ci/esp32s3/agent/affine_esp32s3_agent.map
+            build-ci/esp32s3/agent-logcdc/affine_esp32s3_agent.bin
             build-ci/esp32s3/blupdater/affine_esp32s3_bl_updater.elf
             build-ci/esp32s3/blupdater/affine_esp32s3_bl_updater.map
             build-ci/esp32s3/test_app/affine_esp32s3_test_app.bin
@@ -106,87 +107,25 @@ jobs:
           picotool_DIR: ${{ github.workspace }}/build-ci/picotool/install/picotool
         run: bash tools/ci.sh
 
-      - name: Upload bootloader binaries
+      - name: Upload per-chip binaries
         uses: actions/upload-artifact@v6
         with:
           name: bootloader-binaries
           if-no-files-found: error
           retention-days: 14
           path: |
-            build-ci/stm32g431/bootloader_stm32g431.bin
-            build-ci/stm32g431/g431_bl_updater.bin
-            build-ci/stm32f072/bootloader_stm32f072.bin
-            build-ci/stm32f072*/stm32f072_bl_updater_*.bin
-            build-ci/stm32f072-monica-lite-r1-*/bootloader_stm32f072_stamped.bin
-            build-ci/stm32h503/bootloader_stm32h503.bin
-            build-ci/stm32h503/stm32h503_bl_updater.bin
-            build-ci/stm32h503-keychip/stm32h503_bl_updater_keychip.bin
-            build-ci/stm32h503-keychip/bootloader_stm32h503.bin
-            build-ci/at32f405-otgfs1/at32f405_bl_updater_otgfs1.bin
-            build-ci/at32f405-otghs/at32f405_bl_updater_otghs.bin
-            build-ci/ch32v203-usbd/ch32v203_bl_updater_usbd.bin
-            build-ci/ch32v203-usbfs/ch32v203_bl_updater_usbfs.bin
-            build-ci/ch32v203-usbd/bootloader_ch32v203.bin
-            build-ci/ch32v203-usbfs/bootloader_ch32v203.bin
-            build-ci/at32f405-otgfs1/bootloader_at32f405.bin
-            build-ci/at32f405-otghs/bootloader_at32f405.bin
-            build-ci/rp2350-pico2/bootloader_rp2350.bin
-            build-ci/rp2350-pico2/bootloader_rp2350.uf2
-            build-ci/rp2350-rp2354/bootloader_rp2350.bin
-            build-ci/rp2350-rp2354/bootloader_rp2350.uf2
-            build-ci/rp2350-*/blupdater/rp2350_bl_updater_*.bin
-            build-ci/rp2350-*/blupdater/rp2350_bl_updater_*.uf2
-            build-ci/rp2350-pico2/test_app/rp2350_test_app.bin
-            build-ci/rp2350-pico2/test_app/rp2350_test_app.uf2
+            build-ci/per-chip/artifacts/*
             THIRD_PARTY_NOTICES.md
             LICENSE
 
-      - name: Upload debug artifacts
+      - name: Upload per-chip debug artifacts
         uses: actions/upload-artifact@v6
         with:
           name: bootloader-debug-artifacts
           if-no-files-found: error
           retention-days: 14
           path: |
-            build-ci/stm32g431/bootloader_stm32g431.elf
-            build-ci/stm32g431/bootloader_stm32g431.map
-            build-ci/stm32g431/g431_bl_updater.elf
-            build-ci/stm32g431/g431_bl_updater.map
-            build-ci/stm32f072/bootloader_stm32f072.elf
-            build-ci/stm32f072/bootloader_stm32f072.map
-            build-ci/stm32f072*/stm32f072_bl_updater_*.elf
-            build-ci/stm32f072*/stm32f072_bl_updater_*.map
-            build-ci/stm32h503/bootloader_stm32h503.elf
-            build-ci/stm32h503/stm32h503_bl_updater.elf
-            build-ci/stm32h503-keychip/stm32h503_bl_updater_keychip.elf
-            build-ci/stm32h503-keychip/bootloader_stm32h503.elf
-            build-ci/at32f405-otgfs1/at32f405_bl_updater_otgfs1.elf
-            build-ci/at32f405-otghs/at32f405_bl_updater_otghs.elf
-            build-ci/stm32h503/bootloader_stm32h503.map
-            build-ci/stm32h503/stm32h503_bl_updater.map
-            build-ci/stm32h503-keychip/stm32h503_bl_updater_keychip.map
-            build-ci/stm32h503-keychip/bootloader_stm32h503.map
-            build-ci/at32f405-otgfs1/at32f405_bl_updater_otgfs1.map
-            build-ci/at32f405-otghs/at32f405_bl_updater_otghs.map
-            build-ci/ch32v203-usbd/ch32v203_bl_updater_usbd.elf
-            build-ci/ch32v203-usbd/ch32v203_bl_updater_usbd.map
-            build-ci/ch32v203-usbfs/ch32v203_bl_updater_usbfs.elf
-            build-ci/ch32v203-usbfs/ch32v203_bl_updater_usbfs.map
-            build-ci/ch32v203-usbd/bootloader_ch32v203.elf
-            build-ci/ch32v203-usbd/bootloader_ch32v203.map
-            build-ci/ch32v203-usbfs/bootloader_ch32v203.elf
-            build-ci/ch32v203-usbfs/bootloader_ch32v203.map
-            build-ci/at32f405-otgfs1/bootloader_at32f405.elf
-            build-ci/at32f405-otgfs1/bootloader_at32f405.map
-            build-ci/at32f405-otghs/bootloader_at32f405.elf
-            build-ci/at32f405-otghs/bootloader_at32f405.map
-            build-ci/rp2350-pico2/bootloader_rp2350.elf
-            build-ci/rp2350-pico2/bootloader_rp2350.elf.map
-            build-ci/rp2350-rp2354/bootloader_rp2350.elf
-            build-ci/rp2350-rp2354/bootloader_rp2350.elf.map
-            build-ci/rp2350-*/blupdater/rp2350_bl_updater_*.elf
-            build-ci/rp2350-*/blupdater/rp2350_bl_updater_*.elf.map
-            build-ci/rp2350-pico2/test_app/rp2350_test_app.elf
-            build-ci/rp2350-pico2/test_app/rp2350_test_app.elf.map
+            build-ci/per-chip/**/*.elf
+            build-ci/per-chip/**/*.map
             THIRD_PARTY_NOTICES.md
             LICENSE

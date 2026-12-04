@@ -25,9 +25,15 @@ cmake -S . -B build-g431 -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/arm-no
 cmake --build build-g431 --target bootloader_stm32g431 g431_bl_updater
 ```
 
-Use separate build directories for variants. The target notes describe the board and transport options, pinned SDKs, and explicit updater targets. STM32 HAL and USB middleware subsets are vendored under [third_party/](third_party/).
+Native targets build per-chip images by default. `AFFINE_PER_CHIP_BOOTLOADER=OFF` selects the legacy mode used by CI migration fixtures. The target notes describe the board options, pinned SDKs, and explicit updater targets. The STM32 targets share a USB CDC driver built over the vendored HAL PMA register layer.
 
-`tools/release.sh` packages the bootloaders and updater applications into `dist/release/`. Activate ESP-IDF v6.1.1 or point `AFFINE_ESP32S3_BUILD_ROOT` at the `esp32s3` output directory from `tools/ci_esp32s3.sh`. The ESP32-S3 factory recipe and images are also available in `esp32s3_factory.zip`.
+- Factory installation uses a board-stamped image from the release or from `python3 tools/provision.py bootloader_stm32g431.bin --board mai -o bootloader_stm32g431_mai.bin`.
+- An absent or corrupt board record leaves USB recovery available. Device info reports `UNPROVISIONED` and application installation and boot are disabled until a stamped image is installed.
+- Updaters carry the installed board record forward. Supported legacy images derive it from committed updater metadata and the existing boot vectors. The CH32V203 bootloader and updater support both USB controllers. Monica Lite R1 requires one ROM DFU migration. H503 Keychip uses the signed production factory image.
+- Install updater and test-app BINs through the normal application path. `--board-id 0xffffffff` selects wildcard board binding on provisioned devices. Older firmware uses the detected board ID. The target, flash layout and signing checks still apply.
+- The bootloader limits are 24 KiB for STM32, AT32 and CH32, and 28 KiB for RP2350. CI warns when less than 1 KiB remains.
+
+`tools/release.sh` packages the generic and factory-stamped per-chip bootloaders and their updaters into `dist/release/`, along with the Lite R1 migration app. Test apps stay in CI. STM32 production variants remain available for installations that enforce signed updates. The script builds the ESP32-S3 factory agent, log-CDC agent and updater from the checkout. Activate ESP-IDF v6.1.1 for a local build. The release workflow uses the IDF container. The normal factory recipe and images are also available in `esp32s3_factory.zip`.
 
 ## Flashing
 
