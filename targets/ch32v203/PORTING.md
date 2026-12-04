@@ -334,3 +334,17 @@ Not tested: USBFS on suitable wiring, power loss during erase, program or
 commit (fast pages included), cold-start retention of the request word,
 inherited-watchdog margins, flash endurance and the exact C8 zero/non-zero-wait
 boundary. Release IDs still need confirmation.
+
+## Provisioned CH32V203 images
+
+The default per-chip BIN and `ch32v203_bl_updater` support both controllers.
+The record at zero-alias offset `0x100` immediately follows the vectors and
+selects the board and controller. Factory profiles are `usbd` and `usbfs`.
+Unprovisioned merged images default to USBD. Legacy migration classifies the
+installed D6 USB vector, and later updates use the provisioned controller.
+Use `AFFINE_PER_CHIP_BOOTLOADER=OFF` with `AFFINE_BOOT_CH32_USB=usbd` or
+`usbfs` for legacy migration fixtures.
+
+A cut between entry-sector erase and the final entry write loses both the
+entry and its record. Recover with BOOT0 and WCH ISP by installing the stamped
+factory BIN for the board's USB controller. OTP reads are disabled.

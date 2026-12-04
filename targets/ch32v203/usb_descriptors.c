@@ -54,3 +54,12 @@ uint8_t SERIAL[] =
 {
     2, 3
 };
+
+#if defined(AFFINE_CH32_USB_MERGED)
+extern const uint8_t MyDevDescr[sizeof(DEVICE)] __attribute__((alias("USBD_DeviceDescriptor")));
+extern const uint8_t MyCfgDescr[sizeof(CONFIG)] __attribute__((alias("USBD_ConfigDescriptor")));
+extern const uint8_t MyLangDescr[sizeof(LANG)] __attribute__((alias("USBD_StringLangID")));
+extern const uint8_t MyManuInfo[sizeof(VENDOR)] __attribute__((alias("USBD_StringVendor")));
+extern const uint8_t MyProdInfo[sizeof(PRODUCT)] __attribute__((alias("USBD_StringProduct")));
+extern uint8_t MySerNumInfo[sizeof(SERIAL)] __attribute__((alias("USBD_StringSerial")));
+#endif

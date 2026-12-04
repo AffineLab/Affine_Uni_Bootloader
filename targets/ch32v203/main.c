@@ -1,4 +1,5 @@
 #include "bootloader.h"
+#include "boot_board_record.h"
 #include "boot_platform.h"
 #include "ch32v20x.h"
 #include "usb.h"
@@ -72,6 +73,10 @@ void SystemInit(void)
 
 int main(void)
 {
+#if defined(AFFINE_PER_CHIP_BOARD)
+    boot_board_init();
+#endif
+
     bootloader_init(&boot);
     boot_ch32_usb_init();
     uint32_t start = boot_platform_millis();

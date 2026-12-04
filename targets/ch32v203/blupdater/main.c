@@ -8,7 +8,18 @@
 #include <string.h>
 
 #define RAM_FLASH __attribute__((section(".ramtext"), noinline))
+#if defined(AFFINE_CH32_USB_MERGED)
+#define UPDATER_VARIANT 0U
+#else
 #define UPDATER_VARIANT (AFFINE_CH32_USBFS ? 2U : 1U)
+#endif
+
+#ifdef AFFINE_UPDATER_PER_CHIP
+#include "targets/common/boot_updater_board.h"
+static boot_updater_board_t board_update = {
+    .target = &g_target_config, .record_offset = AFFINE_UPDATER_RECORD_OFFSET, .peripheral = UPDATER_VARIANT
+};
+#endif
 
 extern const uint8_t __updater_image_size[];
 volatile uint32_t g_updater_result;
@@ -42,6 +53,11 @@ static uint32_t app_crc(uint32_t length)
 
 static uint32_t detected_variant(void)
 {
+#if defined(AFFINE_CH32_USB_MERGED)
+    const boot_board_record_t *record = (const void *)(BOOT_CH32_FLASH_BASE + AFFINE_UPDATER_RECORD_OFFSET);
+    if (boot_board_slot(record, BOOT_TARGET_ID_CH32V203, 0U) != 0U)
+        return record->usb_peripheral;
+#endif
     uint32_t words[64];
     memcpy(words, (const void *)BOOT_CH32_FLASH_BASE, sizeof(words));
     return boot_ch32_updater_variant(words);
@@ -173,7 +189,13 @@ void SW_Handler(void)
     __disable_irq();
     __asm volatile("fence.i" ::: "memory");
     const boot_updater_io_t io = {
+#ifdef AFFINE_UPDATER_PER_CHIP
+        .context = &board_update,
+        .prepare = boot_updater_board_prepare,
+        .overlay = boot_updater_board_overlay,
+#else
         .context = NULL,
+#endif
         .expected = {BOOT_TARGET_ID_CH32V203, BOOT_BOARD_ID_C203_REF, BOOT_LAYOUT_ID_C203_A, UPDATER_VARIANT},
         .boot_size = BOOT_CH32_BOOT_SIZE,
         .erase_size = BOOT_CH32_ERASE_SIZE,

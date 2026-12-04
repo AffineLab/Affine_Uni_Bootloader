@@ -22,6 +22,9 @@ SECTIONS
         . = ALIGN(64);
     } > FLASH
 
+    .board_record ALIGN(4) : { KEEP(*(.board_record)) } > FLASH
+    ASSERT(ADDR(.board_record) + SIZEOF(.board_record) <= ORIGIN(FLASH) + 0x1000, "board record outside entry page")
+
     .text :
     {
         *(.text .text.*)
